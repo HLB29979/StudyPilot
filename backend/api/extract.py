@@ -1,0 +1,116 @@
+"""知识点提取 API 路由"""
+
+from __future__ import annotations
+import json
+from fastapi import APIRouter, HTTPException
+
+from .models import ExtractRequest, ExtractResponse, KnowledgePoint, Relation
+from .llm_client import chat
+
+router = APIRouter(prefix="/api", tags=["extract"])
+
+EXTRACT_SYSTEM_PROMPT = """你是一个教育知识提取专家。从用户提供的学习文本中，提取结构化的知识点体系。
+
+请按以下 JSON 格式返回（不要加 markdown 代码块包裹，直接返回纯 JSON）：
+
+{
+  "subject": "科目名称",
+  "knowledge_points": [
+    {
+      "id": "k1",
+      "title": "最短路径问题",
+      "description": "在带权图中寻找两点之间权值和最小的路径，经典算法包括Dijkstra和Floyd-Warshall",
+      "difficulty": 3
+    }
+  ],
+  "relations": [
+    {
+      "source": "k1",
+      "target": "k2",
+      "type": "prerequisite"
+    }
+  ]
+}
+
+要求：
+1. knowledge_points 列出所有关键知识点，每个用 id 唯一标识
+2. relations 描述知识点间的前驱依赖关系（type=prerequisite）、组成关系（type=composition）、常见错误关系（type=error）
+3. difficulty 1-5：1=记忆性常识/2=理解性/3=应用性/4=分析综合/5=评价创造
+4. 不要遗漏文本中的重要概念，按逻辑层级组织
+5. 如果文本是课程大纲或章节标题，按章节层级提取即可"""
+
+
+@router.post("/extract", response_model=ExtractResponse)
+async def extract_knowledge(req: ExtractRequest):
+    """从文本中提取结构化知识点"""
+    return await extract_knowledge_from_text(req.text, req.subject)
+
+
+async def extract_knowledge_from_text(text: str, subject: str | None = None) -> ExtractResponse:
+    """可复用的核心提取逻辑（供 upload.py 调用）"""
+    if not text.strip():
+        raise HTTPException(status_code=400, detail="文本内容不能为空")
+
+    text_preview = text[:3000]  # 截断防止超长
+    subject_hint = f"（科目：{subject}）" if subject else ""
+
+    user_prompt = f"""请从以下学习内容{subject_hint}中提取知识体系：
+
+---内容开始---
+{text_preview}
+---内容结束---"""
+
+    try:
+        raw = await chat(
+            messages=[{"role": "user", "content": user_prompt}],
+            system_prompt=EXTRACT_SYSTEM_PROMPT,
+            temperature=0.2,
+            max_tokens=4096,
+            response_format={"type": "json_object"},
+        )
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"LLM API 调用失败: {str(e)}")
+
+    # 解析 JSON 响应
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        import re
+        m = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', raw, re.DOTALL)
+        if m:
+            data = json.loads(m.group(1))
+        else:
+            raise HTTPException(status_code=502, detail=f"AI返回格式异常，无法解析: {raw[:200]}")
+
+    kps = [KnowledgePoint(**kp) for kp in data.get("knowledge_points", [])]
+    rels = [Relation(**r) for r in data.get("relations", [])]
+
+    return ExtractResponse(
+        subject=data.get("subject", subject or "未识别"),
+        knowledge_points=kps,
+        relations=rels,
+        raw=raw,
+    )
+
+
+@router.post("/extract/demo")
+async def extract_demo():
+    """用预设demo数据返回，方便前端开发时不需要调LLM"""
+    return ExtractResponse(
+        subject="数据结构",
+        knowledge_points=[
+            KnowledgePoint(id="k1", title="线性表", description="最基础的数据结构，元素呈线性排列", difficulty=1),
+            KnowledgePoint(id="k2", title="栈", description="后进先出（LIFO）的线性表", difficulty=2),
+            KnowledgePoint(id="k3", title="队列", description="先进先出（FIFO）的线性表", difficulty=2),
+            KnowledgePoint(id="k4", title="二叉树", description="每个节点最多有两个子节点的树形结构", difficulty=3),
+            KnowledgePoint(id="k5", title="图", description="由顶点和边组成，可表示复杂关系", difficulty=4),
+            KnowledgePoint(id="k6", title="排序算法", description="将无序序列排列为有序序列的算法", difficulty=3),
+        ],
+        relations=[
+            Relation(source="k2", target="k1", type="prerequisite"),
+            Relation(source="k3", target="k1", type="prerequisite"),
+            Relation(source="k4", target="k1", type="prerequisite"),
+            Relation(source="k5", target="k4", type="prerequisite"),
+            Relation(source="k6", target="k1", type="prerequisite"),
+        ],
+    )

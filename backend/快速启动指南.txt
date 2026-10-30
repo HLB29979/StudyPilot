@@ -1,0 +1,49 @@
+# StudyPilot 快速启动指南
+
+## 前期准备
+
+1. **安装 Python 3.10+**（已装则跳过）
+   - 官网 https://www.python.org/downloads/
+   - 安装时勾选 ✅ Add Python to PATH
+
+2. **申请 DeepSeek API Key**
+   - 打开 https://platform.deepseek.com/api_keys
+   - 登录后点 "创建 API Key"，复制下来备用
+
+## 启动步骤
+
+```bash
+# 1. 进入 backend 目录
+cd backend
+
+# 2. 安装依赖（首次运行）
+pip install -r requirements.txt
+
+# 3. 配置 API Key
+#    用记事本打开 .env 文件，把 sk-你的key 换成刚才复制的 Key
+#    保存
+
+# 4. 启动服务
+python -m uvicorn main:app --reload --host 0.0.0.0 --port 8000
+
+# 5. 打开浏览器访问
+#    http://localhost:8000/api/upload
+```
+
+## 使用说明
+
+| 功能 | 操作 |
+|------|------|
+| 📄 上传文件 | 点"上传文件"，选 PPT/DOCX/PDF/MD/TXT |
+| ✏️ 输入笔记 | 点"输入期末重点"，粘贴文字 |
+| 🔗 融合 | 提取完多个来源后，点"综合融合所有来源" |
+| 📥 导出 | 融合后点"导出 Markdown / Word" |
+
+## 文件支持格式
+
+- 📊 PPT / PPTX
+- 📝 DOC / DOCX
+- 📕 PDF
+- 📋 MD / TXT
+
+有问题群里问！
