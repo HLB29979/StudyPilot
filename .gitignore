@@ -23,6 +23,9 @@ references/
 *.pdf
 *.caj
 
+# 课设要求截图（老师下发的 PPT 截图，仅本地留档）
+课设要求/
+
 # 系统
 .DS_Store
 Thumbs.db
