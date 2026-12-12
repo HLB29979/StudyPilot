@@ -34,6 +34,7 @@ EXERCISE_SYSTEM_PROMPT = """你是一个教育出题专家。根据用户提供�
   "questions": [
     {
       "id": "q1",
+      "knowledge_point_id": "k1",
       "type": "choice",
       "question": "题目内容",
       "options": ["A. 选项1", "B. 选项2", "C. 选项3", "D. 选项4"],
@@ -50,7 +51,10 @@ EXERCISE_SYSTEM_PROMPT = """你是一个教育出题专家。根据用户提供�
 - short（简答题）：简短文字作答，适合考察理解程度
 - essay（大题）：多步骤综合题，适合考察应用能力，需给出评分要点
 
-难度 1-5：1=记忆/2=理解/3=应用/4=分析/5=综合"""
+难度 1-5：1=记忆/2=理解/3=应用/4=分析/5=综合
+
+每道题都必须填写 knowledge_point_id，值只能取用户给出的知识点 ID；
+不要编造 ID，也不要留空。"""
 
 
 @router.post("/exercise/generate", response_model=ExerciseResponse)
@@ -61,11 +65,21 @@ async def generate_exercises(req: ExerciseRequest):
     if not req.types:
         raise HTTPException(status_code=400, detail="请至少选择一种题型")
 
-    # 组装知识点信息
+    # 组装知识点信息：带 ID、薄弱点标记和指定题量
+    weak_set = set(req.weak_points or [])
+    allocation = req.allocation or {}
     kp_lines = []
     for kp in req.knowledge_points:
         diff_star = "★" * kp.get("difficulty", 1) + "☆" * (5 - kp.get("difficulty", 1))
-        kp_lines.append(f"- {kp.get('title', '?')}：{kp.get('description', '')}（难度{diff_star}）")
+        kp_id = str(kp.get("id") or kp.get("title") or "?")
+        title = str(kp.get("title") or "?")
+        line = f"- [{kp_id}] {title}：{kp.get('description', '')}（难度{diff_star}）"
+        if kp_id in weak_set or title in weak_set:
+            line += "【薄弱点，优先出题】"
+        quota = allocation.get(kp_id, allocation.get(title))
+        if quota is not None:
+            line += f"【本题量 {quota} 道】"
+        kp_lines.append(line)
 
     # 关系信息
     rel_lines = []
@@ -83,6 +97,13 @@ async def generate_exercises(req: ExerciseRequest):
     }
     diff_instruction = diff_map.get(req.difficulty, diff_map["mixed"])
 
+    if allocation:
+        allocation_text = "、".join(f"{kp_id} 出 {n} 道" for kp_id, n in allocation.items())
+    elif weak_set:
+        allocation_text = "优先为标记了【薄弱点】的知识点出题，其余知识点各至少一道"
+    else:
+        allocation_text = "覆盖所有核心知识点，题量可大致平均"
+
     user_prompt = f"""## 科目
 {req.subject}
 
@@ -98,6 +119,8 @@ async def generate_exercises(req: ExerciseRequest):
 - 总共约 {req.count} 道题
 - {diff_instruction}
 - 题目要覆盖所有核心知识点
+- 每道题必须用 knowledge_point_id 标注考查的知识点 ID，只能取上面方括号里的 ID
+- 配题建议：{allocation_text}
 
 请生成练习题。"""
 
@@ -124,6 +147,26 @@ async def generate_exercises(req: ExerciseRequest):
 
     questions = [Question(**q) for q in data.get("questions", [])]
 
+    # 校验知识点归属：ID 或名称能对上才保留，否则置空并计数
+    valid_ids = {
+        str(kp["id"]) for kp in req.knowledge_points if kp.get("id")
+    }
+    title_to_id = {
+        str(kp["title"]): str(kp["id"])
+        for kp in req.knowledge_points
+        if kp.get("id") and kp.get("title")
+    }
+    unlinked = 0
+    for question in questions:
+        raw_id = (question.knowledge_point_id or "").strip()
+        if raw_id in valid_ids:
+            question.knowledge_point_id = raw_id
+        elif raw_id in title_to_id:
+            question.knowledge_point_id = title_to_id[raw_id]
+        else:
+            question.knowledge_point_id = None
+            unlinked += 1
+
     # 统计各题型数量
     type_stats = {}
     for q in questions:
@@ -134,6 +177,7 @@ async def generate_exercises(req: ExerciseRequest):
         subject=req.subject,
         questions=questions,
         type_stats=type_stats,
+        unlinked=unlinked,
     )
 
 

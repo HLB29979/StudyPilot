@@ -4,9 +4,9 @@ set -e
 
 cd "$(dirname "$0")"
 
-# 找 Python（优先 Anaconda）
+# 找 Python（优先项目内 venv，其次系统 Python）
 PYTHON=""
-for p in /d/anaconda3/python.exe /c/Users/李芷柔/anaconda3/python.exe /usr/bin/python3 /usr/bin/python; do
+for p in .venv/Scripts/python.exe .venv/bin/python /d/anaconda3/python.exe /usr/bin/python3 /usr/bin/python; do
     [ -f "$p" ] && PYTHON="$p" && break
 done
 
@@ -24,5 +24,5 @@ if [ -f .env ]; then
 fi
 
 # 启动
-echo "[StudyPilot] Starting server on http://localhost:8000"
+echo "[StudyPilot] Starting server on http://localhost:8000 (API docs: /docs)"
 exec "$PYTHON" -m uvicorn main:app --reload --host 0.0.0.0 --port 8000

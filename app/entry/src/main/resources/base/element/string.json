@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "学舟 StudyPilot 鸿蒙客户端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "基于大模型的智能学习伴侣"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "学舟 StudyPilot"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+# DevEco / HarmonyOS
+/node_modules
+/oh_modules
+/local.properties
+/.idea
+**/build
+/.hvigor
+.cxx
+**/.test
+/.appanalyzer
+/dist

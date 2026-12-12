@@ -12,6 +12,12 @@ build/
 venv/
 *.egg
 
+# StudyPilot 本地数据库
+backend/data/
+*.db
+*.db-wal
+*.db-shm
+
 # demo 测试文件
 demo/*.json
 demo/*.pptx
@@ -32,3 +38,6 @@ Thumbs.db
 
 # ngrok
 .ngrok2/
+
+# 本机 HarmonyOS 签名配置（含密钥与本地路径，不入库）
+/app/build-profile.json5

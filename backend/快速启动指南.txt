@@ -26,18 +26,16 @@ pip install -r requirements.txt
 # 4. 启动服务
 python -m uvicorn main:app --reload --host 0.0.0.0 --port 8000
 
-# 5. 打开浏览器访问
-#    http://localhost:8000/api/upload
+# 5. 打开 API 文档自测（可选）
+#    http://localhost:8000/docs
 ```
 
 ## 使用说明
 
-| 功能 | 操作 |
-|------|------|
-| 📄 上传文件 | 点"上传文件"，选 PPT/DOCX/PDF/MD/TXT |
-| ✏️ 输入笔记 | 点"输入期末重点"，粘贴文字 |
-| 🔗 融合 | 提取完多个来源后，点"综合融合所有来源" |
-| 📥 导出 | 融合后点"导出 Markdown / Word" |
+服务端只提供 JSON 接口，**没有网页界面**；所有功能在鸿蒙客户端中使用。
+
+- 客户端需要填写服务端地址（本机联调填 `http://localhost:8000`，真机填电脑局域网 IP）
+- 想单独验证接口，可在浏览器打开 `http://localhost:8000/docs` 直接调用
 
 ## 文件支持格式
 

@@ -1,0 +1,2 @@
+# Define project specific obfuscation rules here.
+# 课设演示包不启用混淆，保留源码可读性便于答辩。

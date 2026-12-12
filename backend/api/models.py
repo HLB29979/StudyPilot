@@ -18,6 +18,7 @@ class KnowledgePoint(BaseModel):
     title: str = Field(description="知识点名称")
     description: str = Field(description="知识点简述")
     difficulty: int = Field(default=3, ge=1, le=5, description="难度 1-5")
+    source: Optional[str] = Field(default=None, description="来源位置，如 '第3页'")
 
 
 class ExtractRequest(BaseModel):
@@ -55,6 +56,9 @@ class Question(BaseModel):
     answer: str = Field(description="参考答案/正确答案")
     explanation: Optional[str] = Field(default=None, description="解析")
     difficulty: int = Field(default=3, ge=1, le=5, description="难度")
+    knowledge_point_id: Optional[str] = Field(
+        default=None, description="关联的课程知识点 ID，用于累计掌握度"
+    )
 
 
 class ExerciseRequest(BaseModel):
@@ -65,6 +69,10 @@ class ExerciseRequest(BaseModel):
     types: list[str] = Field(description="题型列表: choice/fill/short/essay")
     difficulty: str = Field(default="mixed", description="难度: easy/medium/hard/mixed")
     count: int = Field(default=5, ge=1, le=30, description="题目数量")
+    weak_points: list[str] = Field(default=[], description="薄弱知识点 ID 或名称，优先出题")
+    allocation: dict[str, int] = Field(
+        default={}, description="按知识点 ID/名称指定题量，用于自适应出题"
+    )
 
 
 class ExerciseResponse(BaseModel):
@@ -72,6 +80,7 @@ class ExerciseResponse(BaseModel):
     subject: str
     questions: list[Question]
     type_stats: dict = Field(default={}, description="各题型数量统计")
+    unlinked: int = Field(default=0, description="未关联到知识点的题目数")
 
 
 # ===== 复习计划 =====
