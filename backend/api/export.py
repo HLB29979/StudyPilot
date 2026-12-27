@@ -37,6 +37,22 @@ class ExportRequest(BaseModel):
     format: str = "md"  # md 或 docx
 
 
+class DocumentSnapshot(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1, max_length=500000)
+
+
+@router.post("/export/document")
+def render_document(req: DocumentSnapshot):
+    """排版客户端已预览的提纲、试卷或计划，不再调用模型。"""
+    content = _md_to_docx(req.content, req.title)
+    return StreamingResponse(
+        BytesIO(content),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": _disp(req.title, "学舟.docx")},
+    )
+
+
 @router.post("/export/outline")
 async def export_outline(req: ExportRequest):
     """生成知识提纲并导出为 MD 或 DOCX"""

@@ -121,6 +121,11 @@ CREATE TABLE IF NOT EXISTS answer_events (
     method          TEXT NOT NULL DEFAULT 'auto',  -- auto / self
     answered_at     TEXT NOT NULL,
     client_event_id TEXT,
+    attempt_id      TEXT NOT NULL DEFAULT '',
+    position        INTEGER NOT NULL DEFAULT 0,
+    response        TEXT NOT NULL DEFAULT '',
+    spent_seconds   INTEGER NOT NULL DEFAULT 0,
+    mode            INTEGER NOT NULL DEFAULT 0,
     UNIQUE(course_id, client_event_id)
 );
 CREATE INDEX IF NOT EXISTS idx_answers_kp ON answer_events(course_id, kp_id, answered_at);
@@ -140,6 +145,8 @@ CREATE TABLE IF NOT EXISTS plan_tasks (
     course_id   TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
     kp_id       TEXT REFERENCES knowledge_points(id) ON DELETE SET NULL,
     task_date   TEXT NOT NULL,                     -- YYYY-MM-DD
+    due_at      INTEGER,                           -- UTC 毫秒，旧任务只有日期
+    stage       INTEGER NOT NULL DEFAULT 0,
     title       TEXT NOT NULL DEFAULT '',
     status      TEXT NOT NULL DEFAULT 'pending',   -- pending/done/skipped
     manual      INTEGER NOT NULL DEFAULT 0,        -- 1=用户调整过，生成内容不能覆盖
@@ -186,6 +193,16 @@ def init_db(path: str | Path | None = None) -> None:
         if str(target) != ":memory:":
             conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA_SQL)
+        events = {row["name"] for row in conn.execute("PRAGMA table_info(answer_events)")}
+        for name in ("attempt_id", "position", "response", "spent_seconds", "mode"):
+            if name not in events:
+                spec = "TEXT NOT NULL DEFAULT ''" if name in ("attempt_id", "response") else "INTEGER NOT NULL DEFAULT 0"
+                conn.execute(f"ALTER TABLE answer_events ADD COLUMN {name} {spec}")
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(plan_tasks)")}
+        if "due_at" not in columns:
+            conn.execute("ALTER TABLE plan_tasks ADD COLUMN due_at INTEGER")
+        if "stage" not in columns:
+            conn.execute("ALTER TABLE plan_tasks ADD COLUMN stage INTEGER NOT NULL DEFAULT 0")
 
 
 def get_db() -> Iterator[sqlite3.Connection]:

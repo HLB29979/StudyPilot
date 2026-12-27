@@ -1,6 +1,17 @@
 /**
  * 通用工具：日期、分数、排序、输入辅助
  */
+// 旧服务端和离线画像可能仍带有旧标签，展示时以状态码为准。
+export function masteryLabel(level: string, label: string): string {
+  return level === 'insufficient' ? '待评估' : label;
+}
+
+// 仅兼容旧版考前计划的自动标题，保留手写备注和知识点的原名。
+export function reviewTitle(id: string, title: string): string {
+  if (!id.startsWith('exam_')) return title;
+  return title.replace(/ · 样本不足 · (回顾要点|复盘错题)$/, ' · 待评估 · $1');
+}
+
 export function pad2(n: number): string {
   return n < 10 ? ('0' + n) : ('' + n);
 }
@@ -49,6 +60,28 @@ export function letterOf(i: number): string {
 }
 
 /** 排序字母串，保证多选比较稳定 */
+export function choiceAnswer(answer: string, rawOptions: string): string {
+  const value = answer.trim().normalize('NFKC');
+  try {
+    const options = JSON.parse(rawOptions) as string[];
+    const letter = value.charAt(0).toUpperCase();
+    const position = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.indexOf(letter);
+    if (value && position >= 0 && position < options.length &&
+      (value.length === 1 || /^[A-Za-z]\s*[.、):]/.test(value))) return letter;
+    const target = value.toLowerCase().replace(/\s/g, '');
+    const matches: number[] = [];
+    for (let i = 0; i < options.length; i++) {
+      const name = options[i].normalize('NFKC').replace(/^[A-Za-z]\s*[.、):]\s*/, '')
+        .toLowerCase().replace(/\s/g, '');
+      if (name && name === target) matches.push(i);
+    }
+    if (matches.length === 1) return String.fromCharCode(65 + matches[0]);
+  } catch (_) {
+    return answer;
+  }
+  return answer;
+}
+
 export function sortedLetters(s: string): string {
   const arr = s.split('');
   arr.sort();

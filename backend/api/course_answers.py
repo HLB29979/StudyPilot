@@ -7,7 +7,7 @@ import sqlite3
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from core.db import get_db
-from core.grading import grade_answer
+from core.grading import checked_choice_key, choice_key, grade_answer
 from core.timeutil import utc_now_iso
 from services.mastery_service import build_mastery_point
 from store.repository import Repository
@@ -37,11 +37,33 @@ def _question_out(row: dict) -> dict:
         "type": row["type"],
         "question": row["question"],
         "options": row["options"],
-        "answer": row["answer"],
+        "answer": ((choice_key(row["answer"], row["options"]) or row["answer"])
+                   if row["type"] == "choice" else row["answer"]),
         "explanation": row["explanation"],
         "difficulty": row["difficulty"],
         "created_at": row["created_at"],
     }
+
+
+@router.get("/{course_id}/questions", response_model=list[QuestionOut])
+def list_questions(course_id: str, conn: sqlite3.Connection = Depends(get_db)):
+    """按课程恢复已保存的题库，沿用原题号。"""
+    repo = Repository(conn)
+    _require_course(repo, course_id)
+    return [_question_out(row) for row in repo.list_questions(course_id)]
+
+
+@router.get("/{course_id}/practice-history")
+def practice_history(course_id: str, conn: sqlite3.Connection = Depends(get_db)):
+    """仅恢复有明确场次和作答顺序的试卷，老记录继续参与原画像统计。"""
+    _require_course(Repository(conn), course_id)
+    rows = conn.execute(
+        """SELECT attempt_id, position, question_id, response, result, answered_at,
+                  mode, spent_seconds FROM answer_events
+           WHERE course_id = ? AND attempt_id != ''
+           ORDER BY attempt_id, position""", (course_id,)
+    )
+    return [dict(row) for row in rows]
 
 
 @router.post("/{course_id}/questions", response_model=list[QuestionOut])
@@ -57,6 +79,11 @@ def save_questions(
     """
     repo = Repository(conn)
     _require_course(repo, course_id)
+    for question in payload.questions:
+        if question.type == "choice" and not checked_choice_key(
+            question.answer, question.options, question.explanation, stem=question.question
+        ):
+            raise HTTPException(status_code=400, detail="单选题选项无效、答案不唯一或与解析冲突，请核对后保存")
     try:
         saved = repo.save_questions(
             course_id, [question.model_dump() for question in payload.questions]
@@ -102,6 +129,8 @@ def submit_answers(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         answered_at = item.answered_at or utc_now_iso()
+        if item.attempt_id and item.client_event_id != f"{item.attempt_id}_{item.position}":
+            raise HTTPException(status_code=400, detail="作答编号与场次或题序不一致")
         created, event = repo.add_answer_event(
             course_id=course_id,
             question_id=item.question_id,
@@ -110,7 +139,11 @@ def submit_answers(
             method=method,
             answered_at=answered_at,
             client_event_id=item.client_event_id,
+            attempt_id=item.attempt_id, position=item.position, response=item.response if item.attempt_id else "",
+            spent_seconds=item.spent_seconds, mode=item.mode,
         )
+        if event["question_id"] != item.question_id:
+            raise HTTPException(status_code=409, detail="同一作答编号不能用于不同题目")
 
         kp = repo.get_knowledge_point(kp_id)
         records = repo.answer_records_by_kp(course_id).get(kp_id, [])

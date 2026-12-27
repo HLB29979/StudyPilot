@@ -2,6 +2,10 @@
  * 知识点管理：学科选择 + 知识点树 + 题目维护 + 题目搜索
  * 2in1 双栏：左树 / 右题目列表 + 统计
  */
+import { DocumentMenu } from '../../components/DocumentMenu';
+import { outline } from '../../service/StudyDocuments';
+import { showKnowledge } from '../../service/SourceReader';
+import { currentLocalId, setCurrentCourse } from '../../service/RemoteSync';
 import { getStore, getSubjects, getKps, insertSubject, insertKp, insertQuestion,
   insertQuestionKp, deleteKp, deleteQuestion, deleteSubject } from '../../database/AppDatabase';
 import { Subject, KnowledgePoint, Question } from '../../model/Entities';
@@ -57,7 +61,8 @@ export struct KnowledgePage {
     try {
       this.subjects = await getSubjects();
       if (this.subjects.length > 0) {
-        this.selectedSubject = this.subjects[0].id;
+        const current = this.subjects.find((item: Subject) => item.id === currentLocalId());
+        this.selectedSubject = current ? current.id : this.subjects[0].id;
       }
       await this.loadKps();
     } catch (e) {
@@ -232,6 +237,7 @@ export struct KnowledgePage {
                   .borderRadius(8)
                   .onClick(() => {
                     this.selectedSubject = s.id;
+                    setCurrentCourse(s.id, s.remoteId, s.name);
                     this.loadKps();
                   })
                   .gesture(LongPressGesture().onAction(() => {
@@ -379,9 +385,19 @@ export struct KnowledgePage {
         .justifyContent(FlexAlign.SpaceBetween)
         .padding({ left: 16, right: 16, top: 12, bottom: 12 })
 
+        if (this.kps.length) {
+          DocumentMenu({ title: '课程复习提纲', label: '预览与导出复习提纲',
+            version: String(this.selectedSubject) + '_' + this.kps.length, content: () => outline(this.kps) })
+        }
         // 当前知识点要点（概念 / 公式 / 易错提示）
         if (this.selectedKp > 0) {
           Column() {
+            Button('知识点详情与来源').height(30).fontSize(12)
+              .backgroundColor(this.t().chipBg).fontColor(this.t().primary)
+              .onClick(() => {
+                const item = this.kps.find((kp: KnowledgePoint) => kp.id === this.selectedKp);
+                if (item) showKnowledge(item);
+              })
             Text('📌 知识点要点')
               .fontSize(12)
               .fontColor(this.t().primary)

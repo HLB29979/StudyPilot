@@ -23,9 +23,11 @@
 | 📅 复习计划 | ✅ | 输入考试日期，生成每日复习任务表，可导出 |
 | 🗂️ 课程数据底座 | ✅ | 课程/资料/来源段落/知识点/题目/作答/计划持久化（SQLite） |
 | 📱 鸿蒙客户端 | ✅ | `app/`：导入 → 知识点/图谱 → 练习/错题 → 趋势/画像 → 复习计划，十页完整界面；基于开源「知踪 Zhizong」(Apache-2.0) 复现改造 |
-| 👤 学习者画像 | ✅ | 作答事件累计掌握度（样本不足/未掌握/模糊/掌握），支持人工修正与重置 |
+| 👤 学习者画像 | ✅ | 作答事件累计掌握度（待评估/未掌握/模糊/掌握），支持人工修正与重置 |
 | 🎯 自适应出题 | ✅ | 按薄弱点分配题量，题目带知识点归属并落库 |
-| 🔔 主动提醒 | 🚧 | 规划中 |
+| 🗓️ 桌面服务卡片 | 已接入 | 「今日复习」有两种尺寸，可查看待办、逾期和最近任务，点击打开复习日历 |
+| 🔔 主动提醒 | 已接入 | 用户开启后由系统按复习任务时间提醒，同一分钟合并发送 |
+| 📲 跨设备 | 已接入 | 同一服务端同步在线课程、选择题和计划，支持鸿蒙应用接续。双机操作见[使用说明](app/README.md#桌面卡片主动提醒与跨设备) |
 
 ---
 
@@ -63,7 +65,7 @@ python -m pytest -q
 
 ### 鸿蒙客户端
 
-用 DevEco Studio 打开 `app/`，同步后运行。服务地址在应用「我的」页配置：模拟器默认 `http://10.0.2.2:8000`，真机填电脑局域网 IP。完整步骤、签名与最小闭环演示脚本见 [`app/README.md`](app/README.md)。
+用 DevEco Studio 打开 `app/`，同步后运行。在应用「设置」页配置服务地址，模拟器默认使用 `http://10.0.2.2:8000`，真机填电脑局域网 IP。完整步骤、签名与演示脚本见 [`app/README.md`](app/README.md)。
 
 > ✅ 仓库已迁到 `C:\Users\Public\StudyPilot`（纯英文路径），DevEco 直接打开 `app/` 即可编译。若在其他含中文的路径下使用，运行 `app\tools\build-hap.bat` 在 ASCII 临时目录编译。
 
@@ -113,7 +115,7 @@ StudyPilot/
 │   │   └── kpmerge.py           # 跨来源去重与关系重映射
 │   ├── store/repository.py      # SQLite 仓储
 │   ├── services/                # 入库与画像编排
-│   ├── tests/                   # 47 个单元/接口测试
+│   ├── tests/                   # 55 个单元/接口测试
 │   ├── data/                    # 运行时生成的 SQLite 库（已忽略）
 │   ├── requirements.txt
 │   ├── requirements-dev.txt
@@ -153,9 +155,13 @@ StudyPilot/
 | POST | `/api/courses/{id}/materials` | 上传资料，分段提取并写入课程（`?demo=true` 走演示提取器） |
 | GET | `/api/courses/{id}/materials` | 资料与来源段落统计 |
 | GET | `/api/courses/{id}/knowledge` | 知识点、来源位置与关系边 |
+| GET | `/api/courses/{id}/questions` | 读取该课程已保存的题目，保留题号和知识点归属 |
 | POST | `/api/courses/{id}/questions` | 保存题目并校验知识点归属 |
 | POST | `/api/courses/{id}/answers` | 提交作答（事件幂等），返回即时掌握度 |
 | GET | `/api/courses/{id}/answers` | 作答记录（可按知识点筛选） |
+| GET | `/api/courses/{id}/practice-history` | 按原始练习场次和题序恢复已同步的作答 |
+| GET | `/api/courses/{id}/segments/{segment_id}` | 阅读本课程资料中对应的原文段落 |
+| POST | `/api/export/document` | 将客户端已预览的内容排版为 Word 文档 |
 | GET | `/api/courses/{id}/profile` | 学习者画像：掌握度、依据、薄弱点清单 |
 | PUT | `/api/courses/{id}/profile/{kp_id}` | 人工修正掌握度 |
 | DELETE | `/api/courses/{id}/profile/{kp_id}/override` | 重置人工修正 |
@@ -177,7 +183,7 @@ StudyPilot/
 
 - **后端**：Python 3.10+ / FastAPI / Uvicorn / Pydantic
 - **数据存储**：SQLite（`backend/core/db.py`，服务端数据底座）
-- **测试**：pytest（47 个单元/接口用例）
+- **测试**：pytest 覆盖 55 个服务端用例，Node.js 覆盖 13 个客户端服务逻辑用例
 - **客户端**：鸿蒙原生 App（ArkTS / ArkUI，Stage 模型），最小闭环已完成并编译出 HAP
 - **LLM**：DeepSeek API（可切通义千问）
 - **文件解析**：python-pptx / python-docx / PyMuPDF

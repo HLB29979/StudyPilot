@@ -1,3 +1,4 @@
+import { PastAnswer } from '../model/Remote';
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { getBaseUrl } from '../common/Config';
@@ -13,6 +14,7 @@ import {
 import {
   AnswerInput,
   AnswerSubmitBody,
+  RemoteQuestion,
   CourseExerciseRequest,
   CourseExerciseResponse,
   PlanBatchResult,
@@ -57,7 +59,8 @@ function buildError(code: number, body: string): ApiError {
 async function requestText(
   method: http.RequestMethod,
   path: string,
-  body?: string
+  body?: string,
+  timeout: number = 180000
 ): Promise<string> {
   const client = http.createHttp();
   try {
@@ -65,8 +68,8 @@ async function requestText(
     const options: http.HttpRequestOptions = {
       method: method,
       header: headers,
-      connectTimeout: 15000,
-      readTimeout: 180000,
+      connectTimeout: Math.min(timeout, 15000),
+      readTimeout: timeout,
       expectDataType: http.HttpDataType.STRING
     };
     if (body !== undefined) {
@@ -214,13 +217,14 @@ export class ApiClient {
   static async generateCourseExercise(
     courseId: string,
     count: number,
-    focus: string = 'auto'
+    focus: string = 'auto',
+    kpId: string = ''
   ): Promise<CourseExerciseResponse> {
     const payload: CourseExerciseRequest = {
       types: ['choice'],
       difficulty: 'mixed',
       count: count,
-      focus: focus
+      focus: focus, kp_id: kpId || undefined
     };
     const text: string = await requestText(
       http.RequestMethod.POST,
@@ -236,8 +240,49 @@ export class ApiClient {
     return await requestText(
       http.RequestMethod.POST,
       `/api/courses/${courseId}/answers`,
-      JSON.stringify(payload)
+      JSON.stringify(payload), 8000
     );
+  }
+
+  static async readSource(course: string, segment: number): Promise<string> {
+    const text = await requestText(http.RequestMethod.GET, `/api/courses/${course}/segments/${segment}`);
+    return (JSON.parse(text) as Record<string, string>)['text'];
+  }
+
+  static async renderDocument(title: string, content: string): Promise<ArrayBuffer> {
+    const client = http.createHttp();
+    try {
+      const data: Record<string, string> = { 'title': title, 'content': content };
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const result = await client.request(joinUrl('/api/export/document'), {
+        method: http.RequestMethod.POST, header: headers, extraData: JSON.stringify(data),
+        expectDataType: http.HttpDataType.ARRAY_BUFFER, connectTimeout: 10000, readTimeout: 30000
+      });
+      if (result.responseCode !== 200) throw new Error('Word 转换失败，请检查服务端版本与文档长度');
+      return result.result as ArrayBuffer;
+    } finally {
+      client.destroy();
+    }
+  }
+
+  static async getHistory(course: string): Promise<PastAnswer[]> {
+    const text = await requestText(http.RequestMethod.GET, `/api/courses/${course}/practice-history`);
+    return JSON.parse(text) as PastAnswer[];
+  }
+
+  static async changeLevel(course: string, kp: string, level: string): Promise<void> {
+    const path = `/api/courses/${course}/profile/${kp}`;
+    if (level) {
+      const data: Record<string, string> = { 'level': level, 'reason': '学习者手动设置' };
+      await requestText(http.RequestMethod.PUT, path, JSON.stringify(data));
+    } else {
+      await requestText(http.RequestMethod.DELETE, path + '/override');
+    }
+  }
+
+  static async listQuestions(courseId: string): Promise<RemoteQuestion[]> {
+    const text = await requestText(http.RequestMethod.GET, `/api/courses/${courseId}/questions`);
+    return JSON.parse(text) as RemoteQuestion[];
   }
 
   /** 读取服务端复习计划任务 */
@@ -253,9 +298,10 @@ export class ApiClient {
   static async createPlanTasks(
     courseId: string,
     tasks: PlanTaskInput[],
-    manual: boolean = false
+    manual: boolean = false,
+    examDate: string = ''
   ): Promise<PlanBatchResult> {
-    const payload: PlanTaskBatch = { tasks: tasks, manual: manual };
+    const payload: PlanTaskBatch = { tasks: tasks, manual: manual, exam_date: examDate || undefined };
     const text: string = await requestText(
       http.RequestMethod.POST,
       `/api/courses/${courseId}/plan/tasks`,

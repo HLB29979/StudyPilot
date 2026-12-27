@@ -169,7 +169,7 @@ export struct TrendPage {
                 .fontSize(15)
                 .fontWeight(FontWeight.Medium)
               Blank()
-              Text('得分越高越薄弱，需加强')
+              Text('按本机练习统计，得分越高越薄弱')
                 .fontSize(11)
                 .fontColor(this.t().muted)
             }

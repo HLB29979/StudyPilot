@@ -11,9 +11,12 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { promptAction } from '@kit.ArkUI';
 import { relationalStore } from '@kit.ArkData';
 import { OverallStat } from '../../model/Entities';
-import { BASE_URL_KEY, DEFAULT_BASE_URL, getBaseUrl, setBaseUrl } from '../../common/Config';
+import { DEFAULT_BASE_URL, getBaseUrl, setBaseUrl } from '../../common/Config';
 import { ApiClient } from '../../service/ApiClient';
-import { syncCourses } from '../../service/RemoteSync';
+import { retryAnswers } from '../../service/PracticeHistory';
+import { syncCourses, syncStudyData, lastSyncAt } from '../../service/RemoteSync';
+import { queueRefresh, setNotifications } from '../../service/ReviewSignals';
+import { configureContinuation } from '../../service/StudyContinuation';
 
 interface BackupJson {
   subjects: string[];
@@ -33,16 +36,93 @@ export struct SettingsPage {
   @State serverHint: string = '';
   @State testing: boolean = false;
 
+  @StorageLink('reviewNotify') notifyOn: boolean = false;
+  @StorageLink('reviewNotifyHint') notifyHint: string = '';
+  @StorageLink('handoffEnabled') handoffOn: boolean = false;
+  @State deviceHint: string = '';
+  @State deviceBusy: boolean = false;
+  @StorageLink('pendingPapers') pendingPapers: number = 0;
+
+  async updateDevice(action: string): Promise<void> {
+    if (this.deviceBusy) return;
+    this.deviceBusy = true;
+    const context = getContext(this) as common.UIAbilityContext;
+    try {
+      if (action === 'notify') {
+        await setNotifications(context, !this.notifyOn);
+      } else if (action === 'handoff') {
+        await configureContinuation(context, !this.handoffOn);
+        this.deviceHint = this.handoffOn ? '已开启，请在另一台设备上选择系统接续。' : '已关闭本机接续。';
+      } else {
+        this.deviceHint = '正在同步课程、知识点、题库和复习计划…';
+        const count = await syncStudyData();
+        this.deviceHint = '已同步 ' + count + ' 门课程 · ' + new Date().toLocaleTimeString();
+      }
+    } catch (err) {
+      if (action === 'notify') {
+        this.notifyHint = '未能开启，请在系统设置中允许学舟发送通知。';
+      } else if (action === 'handoff') {
+        this.deviceHint = '请检查多设备协同权限和设备的接续支持。';
+      } else {
+        this.deviceHint = '同步未完成，请确认服务端已更新并连接同一服务。';
+      }
+    } finally {
+      this.deviceBusy = false;
+    }
+  }
+
+  @Builder
+  DeviceRow(title: string, action: string) {
+    Row({ space: 12 }) {
+      Text(title).fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.t().text).layoutWeight(1)
+      Button(action === 'notify' ? (this.notifyOn ? '关闭提醒' : '开启提醒') :
+        action === 'handoff' ? (this.handoffOn ? '关闭接续' : '开启接续') : '立即同步')
+        .height(34).fontSize(13)
+        .backgroundColor(this.deviceActive(action) ? this.t().chipBg : this.t().primary)
+        .fontColor(this.deviceActive(action) ? this.t().text : '#FFFFFF')
+        .enabled(!this.deviceBusy)
+        .onClick(() => { this.updateDevice(action); })
+    }.width('100%')
+  }
+
+  deviceActive(action: string): boolean {
+    return action === 'notify' ? this.notifyOn : action === 'handoff' && this.handoffOn;
+  }
+
+  @Builder
+  DevicePanel() {
+    Column({ space: 10 }) {
+      Text('桌面与提醒').width('100%').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.t().text)
+      Text('长按桌面的学舟图标，选择服务卡片，添加「今日复习」。轻触卡片可打开日历。')
+        .width('100%').fontSize(13).lineHeight(20).fontColor(this.t().subText)
+      this.DeviceRow('复习到期通知', 'notify')
+      Text(this.notifyHint || '按任务时间提醒，最多预排最近 20 个时段。')
+        .width('100%').fontSize(12).fontColor(this.t().muted)
+      Divider().margin({ top: 6, bottom: 6 }).color(this.t().border)
+      this.DeviceRow('跨设备接续', 'handoff')
+      Text('两台可信设备都开启后，可用系统接续继续答题或查看日历。课程数据需连接同一服务端。')
+        .width('100%').fontSize(13).lineHeight(20).fontColor(this.t().subText)
+      this.DeviceRow('从服务端同步', 'sync')
+      Text('同步在线课程、选择题、复习计划和新版作答记录。预置课程只保存在本机。')
+        .width('100%').fontSize(12).lineHeight(18).fontColor(this.t().muted)
+      if (this.pendingPapers !== 0) {
+        Text(this.pendingPapers < 0 ? '本机作答读取失败' : '待补传练习 ' + this.pendingPapers + ' 份，点击立即同步重试')
+          .width('100%').fontSize(12).fontColor(this.t().warn)
+      }
+      if (this.deviceHint) {
+        Text(this.deviceHint).width('100%').fontSize(12).fontColor(this.t().subText)
+      }
+    }
+    .width('100%').padding(16).margin({ top: 16 }).backgroundColor(this.t().card).borderRadius(12)
+  }
+
   t(): ThemeColors {
     return themeOf(this.darkMode);
   }
 
   async aboutToAppear(): Promise<void> {
-    try {
-      PersistentStorage.persistProp(BASE_URL_KEY, DEFAULT_BASE_URL);
-    } catch (e) {
-      // 已持久化时忽略
-    }
+    const previous = await lastSyncAt();
+    if (previous) this.deviceHint = '上次同步 ' + new Date(previous).toLocaleString();
     this.baseUrl = getBaseUrl();
     await this.refreshStats();
   }
@@ -63,6 +143,7 @@ export struct SettingsPage {
         return;
       }
       const count: number = await syncCourses();
+      await retryAnswers();
       this.serverHint = `连接成功，已同步 ${count} 门课程`;
       promptAction.showToast({ message: '服务已连接' });
     } catch (e) {
@@ -182,6 +263,8 @@ export struct SettingsPage {
         .margin({ top: 16 })
         .backgroundColor(this.t().card)
         .borderRadius(12)
+
+        this.DevicePanel()
 
         // 外观主题
         Column() {
@@ -440,6 +523,9 @@ export struct SettingsPage {
         const p = new relationalStore.RdbPredicates(tables[i]);
         await st.delete(p);
       }
+      await st.executeSql("DELETE FROM meta WHERE key LIKE 'graph:%' OR key LIKE 'profile:%'");
+      this.pendingPapers = 0;
+      queueRefresh();
       await this.refreshStats();
       promptAction.showToast({ message: '已清空全部数据' });
     } catch (e) {

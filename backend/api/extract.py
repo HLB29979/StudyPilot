@@ -37,7 +37,8 @@ EXTRACT_SYSTEM_PROMPT = """你是一个教育知识提取专家。从用户提�
       "title": "最短路径问题",
       "description": "在带权图中寻找两点之间权值和最小的路径，经典算法包括Dijkstra和Floyd-Warshall",
       "difficulty": 3,
-      "source": "第3页"
+      "source": "第3页",
+      "source_quote": "在带权图中寻找两点之间权值和最小的路径"
     }
   ],
   "relations": [
@@ -55,7 +56,8 @@ EXTRACT_SYSTEM_PROMPT = """你是一个教育知识提取专家。从用户提�
 3. difficulty 1-5：1=记忆性常识/2=理解性/3=应用性/4=分析综合/5=评价创造
 4. 不要遗漏文本中的重要概念，按逻辑层级组织
 5. 如果文本是课程大纲或章节标题，按章节层级提取即可
-6. source 填写该知识点主要来自的内容位置，只能从用户给出的来源标签里选__SOURCE_HINT__"""
+6. source 必须复制支撑该知识点的正文上方【来源：…】中的位置标签，不能自行编号或跳过标题重新计数__SOURCE_HINT__
+7. source_quote 逐字摘录同一段内支持该知识点的连续原文（建议 10 到 40 字），不含来源标签，禁止改写。"""
 
 
 def _source_hint(labels: list[str] | None) -> str:
@@ -140,7 +142,7 @@ async def extract_knowledge_from_segments(
     detected_subject = subject
 
     for index, chunk in enumerate(processed):
-        result = await extract_knowledge_chunk(chunk.text, subject, chunk.labels)
+        result = await extract_knowledge_chunk(chunk.labeled_text(), subject, chunk.labels)
         if index == 0 and result.subject:
             detected_subject = result.subject
         raws.append(result.raw or "")

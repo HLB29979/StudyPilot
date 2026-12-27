@@ -3,6 +3,9 @@
  * 这是报告 1 中的创新点「学习者画像驱动的自适应出题」的可见入口。
  */
 import { promptAction } from '@kit.ArkUI';
+import { getMeta, setMeta } from '../../database/AppDatabase';
+import { masteryLabel } from '../../common/Utils';
+import { retryAnswers } from '../../service/PracticeHistory';
 import { ApiClient } from '../../service/ApiClient';
 import { generateQuestions } from '../../service/RemoteSync';
 import { themeOf, ThemeColors } from '../../common/Theme';
@@ -32,6 +35,39 @@ export struct ProfilePage {
   @State errorText: string = '';
   @State generating: boolean = false;
   @State loaded: boolean = false;
+  @State snapshotTime: string = '';
+
+  applyProfile(profile: ProfileResponse): void {
+    this.summary = profile.summary;
+    this.points = profile.points;
+    this.weakPoints = profile.weak_points;
+    this.loaded = true;
+  }
+  @State editing: string = '';
+  @State changing: boolean = false;
+  @StorageLink('pendingPapers') pendingPapers: number = 0;
+
+  async setLevel(kp: string, level: string): Promise<void> {
+    if (this.changing || this.generating) return;
+    this.changing = true;
+    try {
+      await ApiClient.changeLevel(this.remoteCourseId, kp, level);
+      this.editing = '';
+      await this.load();
+      promptAction.showToast({ message: level ? '已更新掌握度' : '已恢复自动判断，保留全部作答' });
+    } catch (_) {
+      promptAction.showToast({ message: '修改失败，请确认课程和服务端连接' });
+    } finally {
+      this.changing = false;
+    }
+  }
+
+  recentText(point: MasteryPoint): string {
+    if (!point.recent || !point.recent.length) return '尚无作答，可先设置掌握度';
+    const labels: string[] = [];
+    for (const item of point.recent) labels.push(item.result === 'correct' ? '对' : '错');
+    return '最近作答 ' + new Date(point.recent[0].answered_at).toLocaleString() + ' · 从新到旧 ' + labels.join(' / ');
+  }
 
   t(): ThemeColors {
     return themeOf(this.darkMode);
@@ -42,6 +78,7 @@ export struct ProfilePage {
   }
 
   onCourseChanged(): void {
+    this.editing = '';
     this.load();
   }
 
@@ -55,21 +92,34 @@ export struct ProfilePage {
     }
     this.loading = true;
     this.errorText = '';
+    this.snapshotTime = '';
+    const course = this.remoteCourseId;
+    const key = 'profile:' + course;
     try {
-      const profile: ProfileResponse = await ApiClient.getProfile(this.remoteCourseId);
-      this.summary = profile.summary;
-      this.points = profile.points;
-      this.weakPoints = profile.weak_points;
-      this.loaded = true;
+      await retryAnswers();
+      const profile = await ApiClient.getProfile(course);
+      if (this.remoteCourseId !== course) return;
+      this.applyProfile(profile);
+      await setMeta(key, JSON.stringify(profile)).catch(() => console.warn('Profile cache unavailable'));
     } catch (err) {
-      this.errorText = (err as Error).message;
+      try {
+        const raw = await getMeta(key);
+        if (course !== this.remoteCourseId) return;
+        if (raw) {
+          const copy = JSON.parse(raw) as ProfileResponse;
+          this.applyProfile(copy);
+          this.snapshotTime = new Date(copy.generated_at).toLocaleString();
+        } else this.errorText = (err as Error).message || '无法读取学习画像';
+      } catch (_) {
+        this.errorText = '当前没有可用的学习画像，请联网重试。';
+      }
     } finally {
-      this.loading = false;
+      if (course === this.remoteCourseId) this.loading = false;
     }
   }
 
   async generate(): Promise<void> {
-    if (this.generating || this.localCourseId === 0) {
+    if (this.generating || this.changing || this.localCourseId === 0) {
       return;
     }
     this.generating = true;
@@ -132,7 +182,7 @@ export struct ProfilePage {
           .fontSize(13)
           .backgroundColor(this.t().primary)
           .fontColor('#FFFFFF')
-          .enabled(!this.generating)
+          .enabled(!this.generating && !this.changing)
           .onClick(() => {
             this.generate();
           })
@@ -148,11 +198,15 @@ export struct ProfilePage {
       .width('100%')
 
       Column({ space: 4 }) {
-        Text(`已作答知识点 ${this.summary.answered_points} / ${this.summary.total}；样本不足 ${this.summary.insufficient}`)
+        Text(`已作答知识点 ${this.summary.answered_points} / ${this.summary.total} · 待评估 ${this.summary.insufficient}`)
           .fontSize(11)
           .fontColor(this.t().muted)
           .width('100%')
-        Text('规则：连续 2 次答对=掌握；先错后对=模糊；再错=未掌握')
+        Text('每个知识点累计 2 次有效作答后，系统会自动评估掌握度。')
+          .fontSize(11)
+          .fontColor(this.t().subText)
+          .width('100%')
+        Text('最近连续答对 2 次为掌握，最近答错且累计错 2 次及以上为未掌握，其余为模糊。')
           .fontSize(10)
           .fontColor(this.t().muted)
           .width('100%')
@@ -220,7 +274,7 @@ export struct ProfilePage {
         .fontColor(this.t().text)
         .width('100%')
       if (this.weakPoints.length === 0) {
-        Text('暂无薄弱点，继续练习积累样本吧。')
+        Text(this.summary.insufficient > 0 ? '暂无已识别的薄弱点，可以先练习待评估的知识点。' : '目前没有薄弱点。')
           .fontSize(12)
           .fontColor(this.t().muted)
           .width('100%')
@@ -253,6 +307,14 @@ export struct ProfilePage {
   }
 
   @Builder
+  LevelButton(point: MasteryPoint, level: string, name: string) {
+    Button(name).height(30).fontSize(12).layoutWeight(1)
+      .fontColor(this.levelColor(level)).backgroundColor(this.levelBg(level))
+      .enabled(!this.changing && !this.generating)
+      .onClick(() => { this.setLevel(point.kp_id, level); })
+  }
+
+  @Builder
   PointRow(point: MasteryPoint) {
     Column({ space: 5 }) {
       Row() {
@@ -263,7 +325,7 @@ export struct ProfilePage {
           .layoutWeight(1)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(point.label)
+        Text(masteryLabel(point.level, point.label))
           .fontSize(11)
           .fontColor(this.levelColor(point.level))
           .padding({ left: 8, right: 8, top: 3, bottom: 3 })
@@ -275,7 +337,29 @@ export struct ProfilePage {
         .fontSize(11)
         .fontColor(this.t().subText)
         .width('100%')
-      Text(point.rule + (point.source === 'manual' ? '（已人工修正）' : ''))
+      Text(this.recentText(point)).fontSize(11).fontColor(this.t().subText).width('100%')
+      Row({ space: 8 }) {
+        Button(this.editing === point.kp_id ? '收起' : '设置掌握度').height(30).fontSize(12)
+          .backgroundColor(this.t().chipBg).fontColor(this.t().primary)
+          .onClick(() => { this.editing = this.editing === point.kp_id ? '' : point.kp_id; })
+        if (point.source === 'manual') {
+          Button('恢复自动判断').height(30).fontSize(12).fontColor(this.t().primary)
+            .backgroundColor(this.t().chipBg).enabled(!this.changing)
+            .onClick(() => { this.setLevel(point.kp_id, ''); })
+        }
+      }
+      if (this.editing === point.kp_id) {
+        Row({ space: 4 }) {
+          this.LevelButton(point, 'unmastered', '未掌握')
+          this.LevelButton(point, 'fuzzy', '模糊')
+          this.LevelButton(point, 'mastered', '掌握')
+        }.width('100%')
+        Text('手动设置优先于自动判断，恢复自动后将以历史作答为准。')
+          .fontSize(11).fontColor(this.t().muted)
+      }
+      Text(point.source === 'auto' && point.level === 'insufficient' ?
+        '再完成 ' + (2 - point.answer_count) + ' 次该知识点的有效作答，即可自动评估掌握度。' :
+        point.rule + (point.source === 'manual' ? '（已人工修正）' : ''))
         .fontSize(10)
         .fontColor(this.t().muted)
         .width('100%')
@@ -313,6 +397,14 @@ export struct ProfilePage {
         } else if (!this.loaded || this.points.length === 0) {
           this.EmptyState()
         } else {
+          if (this.snapshotTime) {
+            Text('离线画像 · ' + this.snapshotTime + ' · 点击刷新')
+              .fontSize(12).fontColor(this.t().warn).onClick(() => { this.load(); })
+          }
+          if (this.pendingPapers !== 0) {
+            Text('有作答未同步，当前画像可能不完整。点击重试')
+              .fontSize(12).fontColor(this.t().warn).onClick(() => { this.load(); })
+          }
           this.SummaryCard()
           this.WeakCard()
           Column({ space: 8 }) {

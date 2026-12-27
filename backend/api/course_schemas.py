@@ -2,16 +2,36 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .models import Question
 
 DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
 
 
+def _real_date(value: str | None) -> str | None:
+    if value is not None:
+        try:
+            if date.fromisoformat(value).isoformat() != value:
+                raise ValueError
+        except ValueError:
+            raise ValueError("请输入真实日期 YYYY-MM-DD") from None
+    return value
+
+
 class CourseCreate(BaseModel):
+    @field_validator("title", mode="before")
+    @classmethod
+    def clean_title(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("exam_date")
+    @classmethod
+    def validate_exam(cls, value):
+        return _real_date(value) if value else ""
     title: str = Field(min_length=1, max_length=100)
     subject: str = ""
     exam_date: str = ""
@@ -118,6 +138,10 @@ class AnswerInput(BaseModel):
     self_result: Optional[Literal["correct", "incorrect"]] = None
     answered_at: Optional[str] = None
     client_event_id: Optional[str] = None
+    attempt_id: str = Field(default="", max_length=100)
+    position: int = Field(default=0, ge=0, le=999)
+    mode: int = Field(default=0, ge=0, le=1)
+    spent_seconds: int = Field(default=0, ge=0)
 
 
 class AnswerBatch(BaseModel):
@@ -182,6 +206,9 @@ class OverrideRequest(BaseModel):
 
 
 class PlanTaskInput(BaseModel):
+    valid_day = field_validator("task_date")(_real_date)
+    due_at: Optional[int] = Field(default=None, gt=0, le=253402300799999)
+    stage: int = Field(default=0, ge=0, le=4)
     id: Optional[str] = None
     kp_id: Optional[str] = None
     task_date: str = Field(pattern=DATE_PATTERN)
@@ -190,11 +217,16 @@ class PlanTaskInput(BaseModel):
 
 
 class PlanTaskBatch(BaseModel):
+    exam_date: Optional[str] = None
+    valid_exam = field_validator("exam_date")(_real_date)
     tasks: list[PlanTaskInput] = Field(min_length=1)
     manual: bool = False
 
 
 class PlanTaskUpdate(BaseModel):
+    valid_day = field_validator("task_date")(_real_date)
+    due_at: Optional[int] = Field(default=None, gt=0, le=253402300799999)
+    stage: Optional[int] = Field(default=None, ge=0, le=4)
     task_date: Optional[str] = Field(default=None, pattern=DATE_PATTERN)
     title: Optional[str] = None
     status: Optional[Literal["pending", "done", "skipped"]] = None
@@ -202,6 +234,8 @@ class PlanTaskUpdate(BaseModel):
 
 
 class PlanTaskOut(BaseModel):
+    due_at: Optional[int] = Field(default=None, gt=0, le=253402300799999)
+    stage: int = Field(default=0, ge=0, le=4)
     id: str
     course_id: str
     kp_id: Optional[str] = None
@@ -220,6 +254,7 @@ class PlanBatchResult(BaseModel):
 
 
 class CourseExerciseRequest(BaseModel):
+    kp_id: Optional[str] = None
     types: list[str] = Field(default_factory=lambda: ["choice"])
     difficulty: str = "mixed"
     count: int = Field(default=5, ge=1, le=30)

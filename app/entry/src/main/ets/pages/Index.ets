@@ -5,7 +5,7 @@
  * 0 概览 / 1 导入资料 / 2 知识点 / 3 知识图谱 / 4 练习自测
  * 5 错题本 / 6 趋势分析 / 7 学习画像 / 8 复习计划 / 9 设置
  */
-import { mediaquery } from '@kit.ArkUI';
+import { promptAction, mediaquery } from '@kit.ArkUI';
 import { Sidebar } from '../components/Sidebar';
 import { HomePage } from './home/HomePage';
 import { ImportPage } from './import/ImportPage';
@@ -42,7 +42,15 @@ const PHONE_INDEX: number[] = [0, 1, 4, 7, 9];
 @Entry
 @Component
 struct Index {
-  @State selected: number = 0;
+  @StorageLink('studyPage') selected: number = 0;
+  @StorageLink('studyMessage') @Watch('showMessage') message: string = '';
+
+  showMessage(): void {
+    if (this.message.length > 0) {
+      promptAction.showToast({ message: this.message, duration: 3000 });
+      this.message = '';
+    }
+  }
   @State collapsed: boolean = false;
   @State isPhone: boolean = false;
   @StorageLink('darkMode') darkMode: boolean = false;
@@ -56,6 +64,7 @@ struct Index {
   }
 
   aboutToAppear(): void {
+    this.showMessage();
     this.isPhone = this.phoneQuery.matches;
     this.phoneQuery.on('change', (result: mediaquery.MediaQueryResult) => {
       this.isPhone = result.matches;
@@ -162,7 +171,7 @@ struct Index {
                     }
                   })
                 } else if (this.selected === 5) {
-                  WrongBookPage()
+                  WrongBookPage({ onNavigate: (i: number) => { this.navigate(i); } })
                 } else if (this.selected === 6) {
                   TrendPage()
                 } else if (this.selected === 7) {
@@ -172,7 +181,7 @@ struct Index {
                     }
                   })
                 } else if (this.selected === 8) {
-                  ReviewPage()
+                  ReviewPage({ onNavigate: (i: number) => { this.navigate(i); } })
                 } else {
                   SettingsPage()
                 }

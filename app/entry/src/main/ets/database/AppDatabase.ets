@@ -3,11 +3,12 @@
  * 使用 relationalStore 本地关系型数据库
  */
 import { relationalStore } from '@kit.ArkData';
+import { choiceAnswer, reviewTitle } from '../common/Utils';
 import { common } from '@kit.AbilityKit';
 import { Subject, KnowledgePoint, Question, Practice, PracticeItem, ReviewTask, PracticeRecord } from '../model/Entities';
 
 const DB_NAME = 'mistake_book.db';
-const STORE_CONFIG: relationalStore.StoreConfig = {
+export const STORE_CONFIG: relationalStore.StoreConfig = {
   name: DB_NAME,
   securityLevel: relationalStore.SecurityLevel.S1,
 };
@@ -88,6 +89,7 @@ async function createTables(): Promise<void> {
        stage INTEGER NOT NULL DEFAULT 0,
        createdAt INTEGER NOT NULL,
        note TEXT DEFAULT '',
+       courseRemoteId TEXT DEFAULT '',
        remoteId TEXT DEFAULT ''
      )`,
     `CREATE TABLE IF NOT EXISTS meta (
@@ -115,10 +117,14 @@ async function createTables(): Promise<void> {
   }
   // 与服务端 ID 对应的远端标识（服务端使用 kp_/q_/course_ 前缀字符串 ID）
   const migrations: string[] = [
+    `ALTER TABLE practice ADD COLUMN attempt TEXT DEFAULT ''`,
+    `ALTER TABLE practice ADD COLUMN endpoint TEXT DEFAULT ''`,
+    `ALTER TABLE practice ADD COLUMN pending INTEGER DEFAULT 0`,
     `ALTER TABLE subject ADD COLUMN remoteId TEXT DEFAULT ''`,
     `ALTER TABLE knowledge_point ADD COLUMN remoteId TEXT DEFAULT ''`,
     `ALTER TABLE question ADD COLUMN remoteId TEXT DEFAULT ''`,
-    `ALTER TABLE review_task ADD COLUMN remoteId TEXT DEFAULT ''`
+    `ALTER TABLE review_task ADD COLUMN remoteId TEXT DEFAULT ''`,
+    `ALTER TABLE review_task ADD COLUMN courseRemoteId TEXT DEFAULT ''`
   ];
   for (let i = 0; i < migrations.length; i++) {
     try {
@@ -127,6 +133,7 @@ async function createTables(): Promise<void> {
       // 字段已存在时忽略
     }
   }
+  await s.executeSql("CREATE UNIQUE INDEX IF NOT EXISTS idx_attempt ON practice(subjectId,attempt) WHERE attempt != ''");
 }
 
 // ---------------- Subject DAO ----------------
@@ -166,7 +173,7 @@ export async function deleteSubject(id: number): Promise<void> {
 // ---------------- Meta（键值配置：种子版本等） ----------------
 export async function getMeta(key: string): Promise<string> {
   const r = await getStore().querySql(
-    `SELECT value FROM meta WHERE key = '${key}'`);
+    'SELECT value FROM meta WHERE key = ?', [key]);
   try {
     if (r.goToNextRow()) {
       return r.getString(r.getColumnIndex('value'));
@@ -312,6 +319,7 @@ export async function getQuestions(subjectId: number): Promise<Question[]> {
       it.answer = r.getString(r.getColumnIndex('answer'));
       it.explanation = r.getString(r.getColumnIndex('explanation'));
       it.remoteId = r.getString(r.getColumnIndex('remoteId'));
+      if (it.type === 0 && it.remoteId) it.answer = choiceAnswer(it.answer, it.options);
       const names = r.getString(r.getColumnIndex('kpNames'));
       it.kpNames = names;
       list.push(it);
@@ -338,7 +346,7 @@ export async function insertPractice(p: Practice): Promise<number> {
     'createdTime': p.createdTime,
     'totalCount': p.totalCount,
     'correctCount': p.correctCount,
-    'mode': p.mode
+    'mode': p.mode, 'attempt': p.attempt, 'endpoint': p.endpoint, 'pending': p.pending
   };
   return await getStore().insert('practice', v);
 }
@@ -354,7 +362,7 @@ export async function insertPracticeItem(it: PracticeItem): Promise<number> {
   return await getStore().insert('practice_item', v);
 }
 
-export async function getPracticeItems(): Promise<PracticeItem[]> {
+export async function getPracticeItems(kpId: number = 0): Promise<PracticeItem[]> {
   const r = await getStore().querySql(
     `SELECT pi.id, pi.practiceId, pi.questionId, pi.isCorrect, pi.userAnswer, pi.spentSeconds,
             p.createdTime AS createdTime, q.subjectId AS subjectId, q.content AS qContent,
@@ -364,6 +372,7 @@ export async function getPracticeItems(): Promise<PracticeItem[]> {
      LEFT JOIN question q ON pi.questionId = q.id
      LEFT JOIN question_kp qk ON pi.questionId = qk.questionId
      LEFT JOIN knowledge_point kp ON qk.knowledgePointId = kp.id
+     WHERE ${kpId > 0 ? 'kp.id = ' + kpId : '1=1'}
      ORDER BY pi.id ASC`);
   const list: PracticeItem[] = [];
   try {
@@ -412,21 +421,24 @@ export async function updateReviewTaskDue(id: number, dueAt: number): Promise<vo
 
 export async function getReviewTasks(): Promise<ReviewTask[]> {
   const r = await getStore().querySql(
-    `SELECT t.id, t.knowledgePointId, t.dueAt, t.stage, t.createdAt, t.note, t.remoteId, kp.name AS kpName
+    `SELECT t.id, t.knowledgePointId, t.dueAt, t.stage, t.createdAt, t.note, t.remoteId, kp.name AS kpName,
+            COALESCE(NULLIF(t.courseRemoteId, ''), s.remoteId, '') AS owner
      FROM review_task t
      LEFT JOIN knowledge_point kp ON t.knowledgePointId = kp.id
+     LEFT JOIN subject s ON kp.subjectId = s.id
      ORDER BY t.dueAt ASC`);
   const list: ReviewTask[] = [];
   try {
     while (r.goToNextRow()) {
       const it = new ReviewTask();
+      it.courseRemoteId = r.getString(r.getColumnIndex('owner'));
       it.id = r.getLong(r.getColumnIndex('id'));
       it.knowledgePointId = r.getLong(r.getColumnIndex('knowledgePointId'));
       it.dueAt = r.getLong(r.getColumnIndex('dueAt'));
       it.stage = r.getLong(r.getColumnIndex('stage'));
       it.createdAt = r.getLong(r.getColumnIndex('createdAt'));
-      it.note = r.getString(r.getColumnIndex('note'));
       it.remoteId = r.getString(r.getColumnIndex('remoteId'));
+      it.note = reviewTitle(it.remoteId, r.getString(r.getColumnIndex('note')));
       it.kpName = r.getString(r.getColumnIndex('kpName'));
       list.push(it);
     }
@@ -741,7 +753,7 @@ export async function upsertQuestionByRemote(subjectId: number, remoteId: string
 
 /** 按服务端计划任务 ID 写入/更新本地复习任务 */
 export async function upsertReviewTaskByRemote(remoteId: string, kpLocalId: number, dueAt: number,
-  stage: number, note: string): Promise<number> {
+  stage: number, note: string, courseRemoteId: string): Promise<number> {
   const r = await getStore().querySql(`SELECT id FROM review_task WHERE remoteId = ${sqlStr(remoteId)}`);
   let localId = 0;
   try {
@@ -753,7 +765,7 @@ export async function upsertReviewTaskByRemote(remoteId: string, kpLocalId: numb
   }
   if (localId > 0) {
     const v: relationalStore.ValuesBucket = {
-      'knowledgePointId': kpLocalId, 'dueAt': dueAt, 'stage': stage, 'note': note
+      'knowledgePointId': kpLocalId, 'dueAt': dueAt, 'stage': stage, 'note': note, 'courseRemoteId': courseRemoteId
     };
     const p = new relationalStore.RdbPredicates('review_task');
     p.equalTo('id', localId);
@@ -762,6 +774,7 @@ export async function upsertReviewTaskByRemote(remoteId: string, kpLocalId: numb
   }
   const bucket: relationalStore.ValuesBucket = {
     'knowledgePointId': kpLocalId,
+    'courseRemoteId': courseRemoteId,
     'dueAt': dueAt,
     'stage': stage,
     'createdAt': Date.now(),
@@ -796,11 +809,11 @@ export async function deleteReviewTaskByRemote(remoteId: string): Promise<void> 
 }
 
 /** 新建本地任务并拿到服务端 ID 后回写，避免下次同步产生重复 */
-export async function setReviewTaskRemoteId(localId: number, remoteId: string): Promise<void> {
+export async function setReviewTaskRemoteId(localId: number, remoteId: string, course: string): Promise<void> {
   if (localId <= 0 || remoteId.length === 0) {
     return;
   }
-  const v: relationalStore.ValuesBucket = { 'remoteId': remoteId };
+  const v: relationalStore.ValuesBucket = { 'remoteId': remoteId, 'courseRemoteId': course };
   const p = new relationalStore.RdbPredicates('review_task');
   p.equalTo('id', localId);
   await getStore().update(v, p);

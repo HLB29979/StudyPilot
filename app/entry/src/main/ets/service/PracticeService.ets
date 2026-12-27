@@ -1,11 +1,11 @@
 /**
  * 练习服务：选题、判分、落库
  */
-import { getQuestions, insertPractice, insertPracticeItem } from '../database/AppDatabase';
-import { Question, Practice, PracticeItem } from '../model/Entities';
-import { getStore } from '../database/AppDatabase';
+import { getQuestions, getStore, insertPractice, insertPracticeItem, insertReviewTask } from '../database/AppDatabase';
+import { Question, Practice, PracticeItem, ReviewTask } from '../model/Entities';
+import { getBaseUrl } from '../common/Config';
 import { sortedLetters } from '../common/Utils';
-import { relationalStore } from '@kit.ArkData';
+import { queueRefresh } from './ReviewSignals';
 
 /** 练习配置 */
 export interface PracticeConfig {
@@ -15,9 +15,40 @@ export interface PracticeConfig {
   mode: number; // 0 练习 1 模拟考
 }
 
+/** 旧题保留在历史记录里。普通队列的完整排列题可在离线时核对唯一解。 */
+function usableForPractice(q: Question): boolean {
+  if (q.type !== 0 || !q.remoteId) return true;
+  const stem = q.content.normalize('NFKC').replace(/\s+/g, '');
+  if (!/出队(序列|顺序|次序)/.test(stem) || /双端|优先|栈|多个队列|两个队列|队首插入|队尾删除/.test(stem)) {
+    return true;
+  }
+  const match = /([A-Za-z0-9](?:[、,][A-Za-z0-9])+)(?:依次|顺序)入队/.exec(stem);
+  if (!match) return true;
+  const order = match[1].replace(/[、,]/g, '');
+  const sorted = sortedLetters(order);
+  const negative = /不可能|不能|不正确|错误|不合法|无法|不符合/.test(stem);
+  let valid: string = '';
+  try {
+    const options = JSON.parse(q.options) as string[];
+    for (let i = 0; i < options.length; i++) {
+      const sequence = options[i].normalize('NFKC').replace(/[\s、,→]/g, '');
+      if (sortedLetters(sequence) !== sorted) return true;
+      if ((sequence === order) !== negative) valid += String.fromCharCode(65 + i);
+    }
+  } catch (_) {
+    return false;
+  }
+  return valid.length === 1 && valid === q.answer;
+}
+
+export async function practiceBank(subjectId: number): Promise<Question[]> {
+  const questions = await getQuestions(subjectId);
+  return questions.filter(usableForPractice);
+}
+
 /** 根据配置选取题目（智能出题：可传重点知识点列表加权，此处简化先随机） */
 export async function pickQuestions(cfg: PracticeConfig): Promise<Question[]> {
-  let all = await getQuestions(cfg.subjectId);
+  let all = await practiceBank(cfg.subjectId);
   if (cfg.kpId > 0) {
     // 只保留属于该知识点的题目
     const filtered: Question[] = [];
@@ -61,9 +92,12 @@ export function judge(question: Question, userAnswer: string): boolean {
 
 /** 提交练习：写入 practice + practice_item */
 export async function submitPractice(cfg: PracticeConfig, questionIds: number[],
-  answers: string[], results: boolean[], seconds: number[]): Promise<number> {
+  answers: string[], results: boolean[], seconds: number[], reviews: ReviewTask[] = [], attempt: string = ''): Promise<number> {
   const p = new Practice();
   p.subjectId = cfg.subjectId;
+  p.attempt = attempt;
+  p.pending = attempt.length ? 1 : 0;
+  p.endpoint = attempt.length ? getBaseUrl() : '';
   p.createdTime = Date.now();
   p.totalCount = questionIds.length;
   let correct = 0;
@@ -78,7 +112,7 @@ export async function submitPractice(cfg: PracticeConfig, questionIds: number[],
     it.practiceId = pid;
     it.questionId = questionIds[i];
     it.isCorrect = results[i] ? 1 : 0;
-    it.userAnswer = answers[i];
+    it.userAnswer = answers[i] ?? '';
     it.spentSeconds = seconds[i];
     await insertPracticeItem(it);
 
@@ -88,20 +122,19 @@ export async function submitPractice(cfg: PracticeConfig, questionIds: number[],
       const now = Date.now();
       for (let k = 0; k < kps.length; k++) {
         const due = now + 1 * 86400000; // 首轮复习：明天
-        const v: relationalStore.ValuesBucket = {
-          'knowledgePointId': kps[k],
-          'dueAt': due,
-          'stage': 0,
-          'createdAt': now
-        };
         try {
-          await getStore().insert('review_task', v);
+          const task = new ReviewTask();
+          task.knowledgePointId = kps[k];
+          task.dueAt = due;
+          task.id = await insertReviewTask(kps[k], due, 0);
+          reviews.push(task);
         } catch (e) {
           console.error('insert review failed: ' + JSON.stringify(e));
         }
       }
     }
   }
+  if (reviews.length) queueRefresh();
   return pid;
 }
 

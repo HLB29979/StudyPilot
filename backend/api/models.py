@@ -19,6 +19,7 @@ class KnowledgePoint(BaseModel):
     description: str = Field(description="知识点简述")
     difficulty: int = Field(default=3, ge=1, le=5, description="难度 1-5")
     source: Optional[str] = Field(default=None, description="来源位置，如 '第3页'")
+    source_quote: Optional[str] = Field(default=None, description="支持该知识点的一小段原文")
 
 
 class ExtractRequest(BaseModel):

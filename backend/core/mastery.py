@@ -2,7 +2,7 @@
 
 规则来自课设计划书《学舟 StudyPilot 软件开发计划书》：
 
-- 有效作答少于 2 次               → 样本不足（insufficient）
+- 有效作答少于 2 次               → 待评估（insufficient）
 - 最近连续 2 次正确               → 掌握（mastered）
 - 先错后对，但还没连续对两次       → 模糊（fuzzy）
 - 最近一次仍错，且同类题累计错 ≥2 → 未掌握（unmastered）
@@ -19,7 +19,7 @@ from typing import Sequence
 VALID_LEVELS = ("insufficient", "unmastered", "fuzzy", "mastered")
 
 LEVEL_LABELS = {
-    "insufficient": "样本不足",
+    "insufficient": "待评估",
     "unmastered": "未掌握",
     "fuzzy": "模糊",
     "mastered": "掌握",
@@ -72,7 +72,7 @@ def compute_mastery(records: Sequence[AnswerRecord]) -> MasteryState:
 
     if answer_count < 2:
         level = "insufficient"
-        rule = "有效作答少于 2 次，样本不足"
+        rule = f"再完成 {2 - answer_count} 次该知识点的有效作答，即可自动评估掌握度。"
     elif consecutive_correct >= 2:
         level = "mastered"
         rule = "最近连续 2 次答对"

@@ -7,13 +7,17 @@
  */
 import { ApiClient } from './ApiClient';
 import { Course, KnowledgeGraph } from '../model/Knowledge';
-import { AnswerInput, RemotePlanTask } from '../model/Remote';
-import { Question } from '../model/Entities';
+import { restoreHistory, retryAnswers } from './PracticeHistory';
+import { PlanTaskInput, RemotePlanTask, RemoteQuestion } from '../model/Remote';
+import { ReviewTask } from '../model/Entities';
+import { dateFull } from '../common/Utils';
+import { queueRefresh } from './ReviewSignals';
 import {
   getKpByRemoteId,
   getKps,
-  getQuestionCount,
-  getQuestionRemoteId,
+  setReviewTaskRemoteId,
+  getReviewTasks,
+  getKpRemoteId,
   getSubjectByRemoteId,
   getSubjectRemoteId,
   deleteReviewTaskByRemote,
@@ -112,6 +116,7 @@ export async function syncKnowledge(subjectLocalId: number): Promise<number> {
     return 0;
   }
   const graph: KnowledgeGraph = await ApiClient.getKnowledge(remoteId);
+  await setMeta('graph:' + remoteId, JSON.stringify(graph));
   let count: number = 0;
   for (let i = 0; i < graph.knowledge_points.length; i++) {
     const kp = graph.knowledge_points[i];
@@ -121,6 +126,28 @@ export async function syncKnowledge(subjectLocalId: number): Promise<number> {
   return count;
 }
 
+export class PracticeStart {
+  subject: number = 0;
+  kp: number = 0;
+  ids: number[] = [];
+}
+
+let nextStart: PracticeStart | undefined = undefined;
+
+export function preparePractice(subject: number, kp: number, ids: number[]): void {
+  const start = new PracticeStart();
+  start.subject = subject;
+  start.kp = kp;
+  start.ids = ids;
+  nextStart = start;
+}
+
+export function takePractice(): PracticeStart | undefined {
+  const start = nextStart;
+  nextStart = undefined;
+  return start;
+}
+
 /** 去掉模型可能自带的 "A." / "A、" 前缀，避免练习页再自动加一次字母 */
 function stripOptionPrefix(text: string): string {
   const value: string = text.trim();
@@ -128,7 +155,7 @@ function stripOptionPrefix(text: string): string {
     const first: string = value.charAt(0);
     const second: string = value.charAt(1);
     if ('ABCDEF'.indexOf(first) >= 0 &&
-      (second === '.' || second === '、' || second === ')' || second === '．' || second === ' ')) {
+      '.、)．）:： '.includes(second)) {
       return value.substring(2).trim();
     }
   }
@@ -142,26 +169,25 @@ export async function generateQuestions(subjectLocalId: number, count: number): 
   if (remoteId.length === 0) {
     return 0;
   }
+  await retryAnswers();
+  await syncKnowledge(localId);
   const response = await ApiClient.generateCourseExercise(remoteId, count);
-  const questions = response.questions;
-  // 模型偶尔不返回 knowledge_point_id；此时把题挂到课程知识点上，保证画像可归属
-  const courseKps = await getKps(localId);
-  let saved: number = 0;
+  const ids = await cacheQuestions(localId, response.questions);
+  if (!ids.length) throw new Error('未生成有效的选择题，请重试。');
+  preparePractice(localId, 0, ids);
+  return ids.length;
+}
+
+async function cacheQuestions(localId: number, questions: RemoteQuestion[]): Promise<number[]> {
+  const ids: number[] = [];
   for (let i = 0; i < questions.length; i++) {
     const q = questions[i];
-    let kpLocalId: number = 0;
-    if (q.knowledge_point_id !== undefined && q.knowledge_point_id !== null &&
-      q.knowledge_point_id.length > 0) {
-      const kp = await getKpByRemoteId(q.knowledge_point_id);
-      if (kp !== undefined) {
-        kpLocalId = kp.id;
-      }
-    }
-    if (kpLocalId === 0 && courseKps.length > 0) {
-      kpLocalId = courseKps[i % courseKps.length].id;
-    }
-    // 模板题库只有单选/多选/判断三型；后端 choice 统一按单选展示
-    const localType: number = q.type === 'choice' ? 0 : 0;
+    // Only server-backed choices can be submitted and resumed across devices.
+    if (q.type !== 'choice' || !q.knowledge_point_id) continue;
+    const kp = await getKpByRemoteId(q.knowledge_point_id);
+    if (!kp || kp.subjectId !== localId) continue;
+    const kpLocalId = kp.id;
+    const localType = 0;
     let optionsText: string = '[]';
     if (q.options !== undefined && q.options !== null) {
       const cleaned: string[] = [];
@@ -172,7 +198,7 @@ export async function generateQuestions(subjectLocalId: number, count: number): 
     }
     const explanation: string =
       q.explanation === undefined || q.explanation === null ? '' : q.explanation;
-    await upsertQuestionByRemote(
+    const id = await upsertQuestionByRemote(
       localId,
       q.id,
       localType,
@@ -182,69 +208,54 @@ export async function generateQuestions(subjectLocalId: number, count: number): 
       explanation,
       kpLocalId
     );
-    saved += 1;
+    if (id > 0 && !ids.includes(id)) ids.push(id);
   }
-  return saved;
+  return ids;
 }
 
-/** 本地题量不足时自动向服务端补题（网络失败则保持本地题库可用） */
-export async function ensureQuestions(subjectLocalId: number, count: number): Promise<void> {
+/** 按过滤后的可用题量补缺，不能把历史无效题算进本次练习。 */
+export async function supplementQuestions(subjectLocalId: number, missing: number, kpId: number = 0): Promise<void> {
+  if (missing <= 0) return;
   try {
     const localId: number = await resolveLocalId(subjectLocalId);
     const remoteId: string = await getSubjectRemoteId(localId);
     if (remoteId.length === 0) {
       return;
     }
-    const localCount: number = await getQuestionCount(localId);
-    if (localCount >= count) {
-      return;
-    }
-    await generateQuestions(localId, count - localCount);
+    const remoteKp = kpId ? await getKpRemoteId(kpId) : '';
+    if (kpId && !remoteKp) return;
+    const response = await ApiClient.generateCourseExercise(remoteId, Math.min(30, missing), 'auto', remoteKp);
+    await cacheQuestions(localId, response.questions);
   } catch (e) {
-    console.warn('ensureQuestions skipped: ' + JSON.stringify(e));
+    console.warn('supplementQuestions skipped: ' + JSON.stringify(e));
   }
 }
 
-/** 把本次作答异步回传服务端，用于更新掌握度/薄弱点画像 */
-export async function submitPractice(
-  subjectLocalId: number,
-  questions: Question[],
-  answers: string[],
-  results: boolean[]
-): Promise<void> {
-  try {
-    const localId: number = await resolveLocalId(subjectLocalId);
-    const remoteId: string = await getSubjectRemoteId(localId);
-    if (remoteId.length === 0) {
-      return;
-    }
-    const batch: AnswerInput[] = [];
-    for (let i = 0; i < questions.length; i++) {
-      const q: Question = questions[i];
-      let questionRemote: string = q.remoteId;
-      if (questionRemote.length === 0) {
-        questionRemote = await getQuestionRemoteId(q.id);
-      }
-      if (questionRemote.length === 0) {
-        continue;
-      }
-      const ans: string = answers[i] === undefined ? '' : answers[i];
-      const item: AnswerInput = {
-        question_id: questionRemote,
-        response: ans
-      };
-      // 判断/简答题没有选项，按端侧判分结果回传自评，避免服务端误判
-      if (q.type === 2 && ans.length > 0) {
-        item.self_result = results[i] ? 'correct' : 'incorrect';
-      }
-      batch.push(item);
-    }
-    if (batch.length === 0) {
-      return;
-    }
-    await ApiClient.submitAnswers(remoteId, batch);
-  } catch (e) {
-    console.warn('submitPractice to server failed: ' + JSON.stringify(e));
+/** 同一份试卷在换端后仍沿用相同的任务 ID。预置题库的记录只留在本机。 */
+export async function pushPracticeReviews(subject: number, reviews: ReviewTask[], attempt: string): Promise<void> {
+  if (!reviews.length || !attempt) return;
+  const course = await getSubjectRemoteId(subject);
+  if (!course) return;
+  const kps = await getKps(subject);
+  const inputs: PlanTaskInput[] = [];
+  const ids = new Map<string, number>();
+  for (let i = 0; i < reviews.length; i++) {
+    const task = reviews[i];
+    const kp = kps.find((item) => item.id === task.knowledgePointId);
+    if (!kp || !kp.remoteId) continue;
+    const id = 'task_' + attempt + '_' + i;
+    ids.set(id, task.id);
+    inputs.push({
+      id: id, kp_id: kp.remoteId, task_date: dateFull(task.dueAt).slice(0, 10),
+      title: kp.name, status: 'pending', due_at: task.dueAt, stage: 0
+    });
+  }
+  if (!inputs.length) return;
+  const batch = await ApiClient.createPlanTasks(course, inputs, false);
+  for (const remote of batch.tasks) {
+    if (!remote) continue;
+    const local = ids.get(remote.id);
+    if (local) await setReviewTaskRemoteId(local, remote.id, course);
   }
 }
 
@@ -255,10 +266,13 @@ export async function syncPlan(subjectLocalId: number): Promise<number> {
   if (remoteId.length === 0) {
     return 0;
   }
+  const previous = await getReviewTasks();
   const tasks: RemotePlanTask[] = await ApiClient.listPlanTasks(remoteId);
+  const received = new Set<string>();
   let count: number = 0;
   for (let i = 0; i < tasks.length; i++) {
     const task: RemotePlanTask = tasks[i];
+    received.add(task.id);
     // 服务端已完成/跳过的任务，从本地日历移除，避免同步后“复活”
     if (task.status === 'done' || task.status === 'skipped') {
       await deleteReviewTaskByRemote(task.id);
@@ -272,13 +286,49 @@ export async function syncPlan(subjectLocalId: number): Promise<number> {
         kpLocalId = kp.id;
       }
     }
-    let dueAt: number = Date.parse(task.task_date + 'T09:00:00');
-    if (isNaN(dueAt)) {
-      dueAt = Date.now();
+    const old = previous.find((item) => item.remoteId === task.id);
+    let dueAt = task.due_at ?? Date.parse(task.task_date + 'T09:00:00');
+    // Older server builds only provide the day. Retain this device's clock time.
+    if (!task.due_at && old) {
+      const date = new Date(dueAt);
+      const before = new Date(old.dueAt);
+      date.setHours(before.getHours(), before.getMinutes(), before.getSeconds(), 0);
+      dueAt = date.getTime();
     }
-    await upsertReviewTaskByRemote(task.id, kpLocalId, dueAt, 0, task.title);
+    if (isNaN(dueAt)) continue;
+    await upsertReviewTaskByRemote(task.id, kpLocalId, dueAt, task.stage ?? old?.stage ?? 0, task.title, remoteId);
     count += 1;
   }
+  // Only remove previously synchronised tasks for this course after a full successful GET.
+  for (const item of previous) {
+    if (item.courseRemoteId === remoteId && item.remoteId && !received.has(item.remoteId)) {
+      await deleteReviewTaskByRemote(item.remoteId);
+    }
+  }
+  queueRefresh();
+  return count;
+}
+
+export async function syncStudyData(courseId: string = ''): Promise<number> {
+  await retryAnswers();
+  const courses = await ApiClient.listCourses();
+  let count = 0;
+  for (const course of courses) {
+    if (courseId && course.id !== courseId) continue;
+    const local = await upsertSubjectByRemote(course.id, course.title);
+    if (local <= 0) throw new Error('课程同步失败');
+    await syncKnowledge(local);
+    await syncPlan(local);
+    await cacheQuestions(local, await ApiClient.listQuestions(course.id));
+    if (!courseId) {
+      await restoreHistory(local, course.id);
+      await setMeta('profile:' + course.id, JSON.stringify(await ApiClient.getProfile(course.id)));
+    }
+    if (!courseId && currentLocalId() === 0) setCurrentCourse(local, course.id, course.title);
+    count++;
+  }
+  if (courseId && count === 0) throw new Error('请确认两台设备连接同一服务端');
+  await markSynced();
   return count;
 }
 

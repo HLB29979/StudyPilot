@@ -4,11 +4,15 @@
  * - 支持删除计划、顺延一天、完成复习推进艾宾浩斯轮次
  * - 最近练习/考试记录可点击查看逐题解析
  */
-import { getReviewTasks, getPractices, getSubjects, getKps, insertReviewTask,
+import { DocumentMenu } from '../../components/DocumentMenu';
+import { schedule } from '../../service/StudyDocuments';
+import { ExamPanel } from './ExamPanel';
+import { getMasteredQuestions, getPracticeItems, getReviewTasks, getPractices, getSubjects, getKps, insertReviewTask,
   deleteReviewTask, updateReviewTaskDue, getPracticeItemsByPractice,
-  setReviewTaskRemoteId, getKpRemoteId } from '../../database/AppDatabase';
+  setReviewTaskRemoteId, getKpRemoteId, getSubjectRemoteId } from '../../database/AppDatabase';
 import { completeReview } from '../../service/ReviewService';
-import { syncPlan, currentLocalId, currentRemoteId } from '../../service/RemoteSync';
+import { queueRefresh } from '../../service/ReviewSignals';
+import { preparePractice, syncKnowledge, syncPlan, currentLocalId, currentRemoteId } from '../../service/RemoteSync';
 import { ApiClient } from '../../service/ApiClient';
 import { PlanTaskInput, PlanTaskUpdate } from '../../model/Remote';
 import { promptAction } from '@kit.ArkUI';
@@ -20,12 +24,38 @@ const WEEK_LABELS: string[] = ['日', '一', '二', '三', '四', '五', '六'];
 
 @Component
 export struct ReviewPage {
+  onNavigate: (index: number) => void = () => {};
+
+  async practiceTask(task: ReviewTask): Promise<void> {
+    try {
+      const kp = (await getKps(0)).find((item: KnowledgePoint) => item.id === task.knowledgePointId);
+      if (!kp) {
+        promptAction.showToast({ message: '请先同步该课程的知识点' });
+        return;
+      }
+      const mastered = await getMasteredQuestions();
+      const items = await getPracticeItems(kp.id);
+      const ids: number[] = [];
+      for (const item of items) {
+        if (!item.isCorrect && !mastered.includes(item.questionId) && !ids.includes(item.questionId)) {
+          ids.push(item.questionId);
+        }
+      }
+      preparePractice(kp.subjectId, kp.id, ids.slice(-30));
+      if (!ids.length) promptAction.showToast({ message: '暂无待重练错题，已选中对应知识点' });
+      this.onNavigate(4);
+    } catch (_) {
+      promptAction.showToast({ message: '暂时无法读取错题' });
+    }
+  }
   @StorageLink('darkMode') darkMode: boolean = false;
   @State tasks: ReviewTask[] = [];
+  @State planVersion: string = '';
   @State records: PracticeRecord[] = [];
   @State monthOffset: number = 0;
   /** 当前选中日期时间戳（当天 0 点），0 表示未选择 */
-  @State selectedDayTs: number = 0;
+  @StorageLink('calendarDay') selectedDayTs: number = 0;
+  @StorageLink('arrival') @Watch('openCalendar') arrival: number = 0;
   @State busyId: number = -1;
   // ---------- 新建计划弹窗 ----------
   @State showPlan: boolean = false;
@@ -57,6 +87,14 @@ export struct ReviewPage {
   }
 
   aboutToAppear(): void {
+    this.openCalendar();
+  }
+
+  openCalendar(): void {
+    const now = new Date();
+    const day = new Date(this.selectedDayTs || now.getTime());
+    this.monthOffset = (day.getFullYear() - now.getFullYear()) * 12 + day.getMonth() - now.getMonth();
+    this.selectedDayTs = new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime();
     this.load();
   }
 
@@ -67,7 +105,9 @@ export struct ReviewPage {
     }
     this.syncing = true;
     try {
-      const count: number = await syncPlan(currentLocalId());
+      const subject = currentLocalId();
+      await syncKnowledge(subject);
+      const count: number = await syncPlan(subject);
       await this.load();
       promptAction.showToast({ message: count > 0 ? `已同步 ${count} 个计划任务` : '服务端暂无计划任务' });
     } catch (e) {
@@ -80,6 +120,8 @@ export struct ReviewPage {
   async load(): Promise<void> {
     try {
       this.tasks = await getReviewTasks();
+      this.planVersion = Date.now().toString();
+      queueRefresh();
     } catch (e) {
       console.error('load review tasks failed: ' + JSON.stringify(e));
       this.tasks = [];
@@ -131,7 +173,7 @@ export struct ReviewPage {
     try {
       const next: ReviewTask | null =
         await completeReview(task.id, task.stage, task.knowledgePointId, task.dueAt, task.note);
-      const course: string = currentRemoteId();
+      const course: string = task.courseRemoteId;
       // 完成状态回传服务端
       if (course.length > 0 && task.remoteId.length > 0) {
         try {
@@ -148,13 +190,15 @@ export struct ReviewPage {
           const input: PlanTaskInput = {
             kp_id: kpRemote.length > 0 ? kpRemote : null,
             task_date: this.dateText(next.dueAt),
+            due_at: next.dueAt,
+            stage: next.stage,
             title: next.note.trim().length > 0 ? next.note.trim() : '复习',
             status: 'pending'
           };
           const result = await ApiClient.createPlanTasks(course, [input], true);
           const first = result.tasks.length > 0 ? result.tasks[0] : null;
           if (first !== null) {
-            await setReviewTaskRemoteId(next.id, first.id);
+            await setReviewTaskRemoteId(next.id, first.id, course);
           }
         } catch (e) {
           console.warn('push next stage failed: ' + JSON.stringify(e));
@@ -172,7 +216,7 @@ export struct ReviewPage {
     if (this.busyId >= 0) return;
     this.busyId = task.id;
     try {
-      const course: string = currentRemoteId();
+      const course: string = task.courseRemoteId;
       if (course.length > 0 && task.remoteId.length > 0) {
         try {
           await ApiClient.deletePlanTask(course, task.remoteId);
@@ -196,10 +240,10 @@ export struct ReviewPage {
       const base = task.dueAt > Date.now() ? task.dueAt : Date.now();
       const newDue: number = base + 86400000;
       await updateReviewTaskDue(task.id, newDue);
-      const course: string = currentRemoteId();
+      const course: string = task.courseRemoteId;
       if (course.length > 0 && task.remoteId.length > 0) {
         try {
-          const fields: PlanTaskUpdate = { task_date: this.dateText(newDue) };
+          const fields: PlanTaskUpdate = { task_date: this.dateText(newDue), due_at: newDue, stage: task.stage };
           await ApiClient.updatePlanTask(course, task.remoteId, fields);
         } catch (e) {
           console.warn('push postpone failed: ' + JSON.stringify(e));
@@ -340,12 +384,20 @@ export struct ReviewPage {
 
         Scroll() {
           Column() {
+            ExamPanel({ onSaved: (day: number) => {
+              this.selectedDayTs = day;
+              this.openCalendar();
+            } })
             this.renderCalendar()
             if (this.selectedDayTs > 0) {
               this.renderDayPlan()
             }
             this.renderDue()
             this.renderUpcoming()
+            if (this.tasks.length > 0) {
+              DocumentMenu({ title: '全部课程待复习计划', label: '预览与导出全部待复习计划',
+                version: this.planVersion, content: async () => schedule(this.tasks) })
+            }
             this.renderRecords()
           }
           .width('100%')
@@ -522,6 +574,11 @@ export struct ReviewPage {
                 .fontColor(this.t().subText)
                 .margin({ top: 4 })
                 .width('100%')
+            }
+            if (task.knowledgePointId > 0) {
+              Button('重练相关错题').height(30).fontSize(12).margin({ top: 6 })
+                .backgroundColor(this.t().selectedBg).fontColor(this.t().primary)
+                .onClick(() => { this.practiceTask(task); })
             }
             Row() {
               if (task.dueAt <= Date.now()) {
@@ -870,20 +927,22 @@ export struct ReviewPage {
     try {
       const note: string = this.planNote.trim();
       const newId: number = await insertReviewTask(this.planKp, due, 0, note);
-      const course: string = currentRemoteId();
+      const course: string = await getSubjectRemoteId(this.planSubject);
       if (course.length > 0) {
         try {
           const kpRemote: string = await getKpRemoteId(this.planKp);
           const input: PlanTaskInput = {
             kp_id: kpRemote.length > 0 ? kpRemote : null,
             task_date: this.planDateText(),
+            due_at: due,
+            stage: 0,
             title: note.length > 0 ? note : '复习',
             status: 'pending'
           };
           const result = await ApiClient.createPlanTasks(course, [input], true);
           const first = result.tasks.length > 0 ? result.tasks[0] : null;
           if (first !== null) {
-            await setReviewTaskRemoteId(newId, first.id);
+            await setReviewTaskRemoteId(newId, first.id, course);
           }
         } catch (e) {
           console.warn('push new plan failed: ' + JSON.stringify(e));

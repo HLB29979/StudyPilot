@@ -5,6 +5,7 @@
 import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { validDate } from '../../service/ExamPlan';
 import { ApiClient, ApiError } from '../../service/ApiClient';
 import { FileService, SUPPORTED_EXTENSIONS } from '../../service/FileService';
 import {
@@ -32,6 +33,7 @@ export struct ImportPage {
   @State selectedCourseId: string = '';
   @State showNewCourse: boolean = false;
   @State newTitle: string = '';
+  @State examDate: string = '';
   @State creating: boolean = false;
   @State filePath: string = '';
   @State fileName: string = '';
@@ -102,9 +104,15 @@ export struct ImportPage {
     }
     this.creating = true;
     try {
-      const payload: CourseCreate = { title: title, subject: '', exam_date: '' };
+      const exam = this.examDate.trim();
+      if (exam && !validDate(exam)) {
+        promptAction.showToast({ message: '考试日期请填写真实日期，如 2027-06-20' });
+        return;
+      }
+      const payload: CourseCreate = { title: title, subject: '', exam_date: exam };
       const course: Course = await ApiClient.createCourse(payload);
       this.newTitle = '';
+      this.examDate = '';
       this.showNewCourse = false;
       await this.loadCourses();
       await this.selectCourse(course);
@@ -195,7 +203,11 @@ export struct ImportPage {
       this.progress = 80;
       this.createdCount = result.created;
       this.mergedCount = result.merged;
-      this.warnings = result.warnings;
+      this.warnings = result.warnings.slice();
+      if (result.truncated || result.chunks_processed < result.chunks_total) {
+        this.warnings.unshift('已处理 ' + result.chunks_processed + '/' + result.chunks_total +
+          ' 块，仍有内容未处理。请拆分剩余内容后继续导入。');
+      }
       this.progress = 100;
       this.phase = 'success';
       FileService.cleanup(this.filePath);
@@ -264,6 +276,8 @@ export struct ImportPage {
       .width('100%')
 
       if (this.showNewCourse) {
+        TextInput({ placeholder: '考试日期（选填）YYYY-MM-DD', text: this.examDate })
+          .height(40).fontSize(14).onChange((v: string) => { this.examDate = v; })
         Row({ space: 8 }) {
           TextInput({ placeholder: '例如：数据结构期末冲刺', text: this.newTitle })
             .layoutWeight(1)

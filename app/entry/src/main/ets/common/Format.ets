@@ -1,4 +1,5 @@
 /** 展示层格式化工具。 */
+import { dateFull } from './Utils';
 
 export function difficultyStars(difficulty: number): string {
   const level: number = Math.max(1, Math.min(5, difficulty));
@@ -23,6 +24,12 @@ export function formatBytes(size: number): string {
 }
 
 export function shortTime(iso: string): string {
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(iso)) {
+    const timestamp = Date.parse(iso);
+    if (Number.isFinite(timestamp)) {
+      return dateFull(timestamp);
+    }
+  }
   if (iso.length < 16) {
     return iso;
   }

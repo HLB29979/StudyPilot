@@ -2,8 +2,11 @@
  * 手机版知识点页：学科横向切换 + 搜索 + 知识点卡片。
  * PC/平板仍使用知踪原版三栏 KnowledgePage。
  */
+import { DocumentMenu } from '../../components/DocumentMenu';
+import { outline } from '../../service/StudyDocuments';
+import { showKnowledge } from '../../service/SourceReader';
 import { getSubjects, getKps, getQuestionCountByKp } from '../../database/AppDatabase';
-import { currentLocalId, currentRemoteId, syncKnowledge, setCurrentCourse } from '../../service/RemoteSync';
+import { preparePractice, currentLocalId, currentRemoteId, syncKnowledge, setCurrentCourse } from '../../service/RemoteSync';
 import { KnowledgePoint, Subject } from '../../model/Entities';
 import { themeOf, ThemeColors } from '../../common/Theme';
 
@@ -106,6 +109,8 @@ export struct KnowledgeMobilePage {
       return;
     }
     this.selected = id;
+    const subject = this.subjects.find((s: Subject) => s.id === id);
+    if (subject) setCurrentCourse(id, subject.remoteId, subject.name);
     this.keyword = '';
     this.loadKps();
   }
@@ -132,22 +137,14 @@ export struct KnowledgeMobilePage {
   }
 
   openDetail(kp: KnowledgePoint): void {
-    const desc: string = kp.description.length > 0 ? kp.description : '暂无要点，导入资料后会自动补充。';
-    AlertDialog.show({
-      title: kp.name,
-      message: desc,
-      primaryButton: {
-        value: '去练习',
-        action: () => {
-          this.onNavigate(4);
-        }
-      },
-      secondaryButton: {
-        value: '关闭',
-        action: () => {
-        }
-      }
+    showKnowledge(kp, () => {
+      preparePractice(kp.subjectId, kp.id, []);
+      this.onNavigate(4);
     });
+  }
+
+  subjectTitle(): string {
+    return this.subjects.find((s: Subject) => s.id === this.selected)?.name ?? '课程';
   }
 
   @Builder
@@ -221,6 +218,11 @@ export struct KnowledgeMobilePage {
         .padding({ left: 16, right: 16, bottom: 8 })
       }
 
+      if (this.kps.length && !this.loading) {
+        DocumentMenu({ title: this.subjectTitle() + ' · 复习提纲', label: '预览与导出复习提纲',
+          version: String(this.selected) + '_' + this.kps.length, content: () => outline(this.kps) })
+          .padding({ left: 16, right: 16 })
+      }
       if (this.loading) {
         Row({ space: 8 }) {
           LoadingProgress().width(20).height(20).color(this.t().primary)

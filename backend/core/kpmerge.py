@@ -74,22 +74,24 @@ def _clamp_difficulty(value: object) -> int:
 
 
 def _segments_for(kp: dict, chunk: ChunkExtraction) -> list[dict]:
-    """优先按模型给出的 source 定位到具体页/段，否则落到整块。
-
-    一页里有多段时，再用知识点标题在段落原文里收窄一次，避免把
-    同页无关段落也算成来源。
-    """
+    """先核实原文，再按完整标签和标题消歧。无法验证的摘录不挂接来源。"""
     segments = chunk.segments
+    def compact(text: str) -> str:
+        return "".join(unicodedata.normalize("NFKC", text).split())
+
+    quote = compact(str(kp.get("source_quote") or ""))
+    if quote:
+        segments = [s for s in segments if quote in compact(s.get("text") or "")]
+        if len(segments) <= 1:
+            return segments
     hint = str(kp.get("source") or "").strip()
     if hint:
-        matched = [
-            seg
-            for seg in segments
-            if seg.get("location_label")
-            and (hint in seg["location_label"] or seg["location_label"] in hint)
-        ]
+        labels = {hint, *(s.strip() for s in re.split(r"[、,，;；]", hint))}
+        matched = [seg for seg in segments if seg.get("location_label") in labels]
         if matched:
             segments = matched
+        elif not quote and len(segments) > 1:
+            return []
 
     title = normalize_title(str(kp.get("title") or ""))
     if title and len(segments) > 1:

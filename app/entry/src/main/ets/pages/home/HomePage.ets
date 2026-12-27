@@ -215,7 +215,7 @@ export struct HomePage {
         Row() {
           // 薄弱点 Top5
           Column() {
-            Text('🎯 弱项主题 Top5')
+            Text('🎯 本机练习弱项 Top5')
               .fontSize(16)
               .fontWeight(FontWeight.Medium)
               .alignSelf(ItemAlign.Start)

@@ -1,6 +1,7 @@
 /**
  * 错题本：按知识点筛选，展示错题及解析，可标记已掌握/导出 JSON
  */
+import { preparePractice } from '../../service/RemoteSync';
 import { getPracticeItems, getKps, insertMasteredQuestion, getMasteredQuestions } from '../../database/AppDatabase';
 import { PracticeItem, KnowledgePoint } from '../../model/Entities';
 import { themeOf, ThemeColors } from '../../common/Theme';
@@ -20,6 +21,7 @@ class WrongExportItem {
 
 @Component
 export struct WrongBookPage {
+  onNavigate: (index: number) => void = () => {};
   @StorageLink('darkMode') darkMode: boolean = false;
   @State items: PracticeItem[] = [];
   @State kps: KnowledgePoint[] = [];
@@ -42,13 +44,9 @@ export struct WrongBookPage {
 
   async load(): Promise<void> {
     try {
-      const all = await getPracticeItems();
+      const all = await getPracticeItems(this.filterKp);
       const mastered = await getMasteredQuestions();
-      let wrong = all.filter(v => v.isCorrect === 0 && mastered.indexOf(v.questionId) < 0);
-      if (this.filterKp > 0) {
-        wrong = wrong.filter(v => v.kpNames !== undefined && v.kpNames !== '' &&
-          v.kpNames.indexOf(this.kpName(this.filterKp)) >= 0);
-      }
+      const wrong = all.filter(v => v.isCorrect === 0 && mastered.indexOf(v.questionId) < 0);
       this.items = wrong;
       this.elapsed += 1;
     } catch (e) {
@@ -152,6 +150,12 @@ export struct WrongBookPage {
 
                 // 操作行独立成行（避免 Row+Blank+尾部可点击 Text 组合下按钮不渲染）
                 Row() {
+                  Button('重练本题').height(30).fontSize(12).margin({ right: 12 })
+                    .backgroundColor(this.t().primary)
+                    .onClick(() => {
+                      preparePractice(it.subjectId, 0, [it.questionId]);
+                      this.onNavigate(4);
+                    })
                   Text('已掌握 ✓')
                     .fontSize(12)
                     .fontColor(this.t().primary)
@@ -206,7 +210,7 @@ export struct WrongBookPage {
   async markMastered(it: PracticeItem): Promise<void> {
     try {
       await insertMasteredQuestion(it.questionId);
-      this.items = this.items.filter((v: PracticeItem) => v.id !== it.id);
+      this.items = this.items.filter((v: PracticeItem) => v.questionId !== it.questionId);
       promptAction.showToast({ message: '已标记掌握', duration: 1200 });
     } catch (e) {
       console.error('markMastered failed: ' + JSON.stringify(e));

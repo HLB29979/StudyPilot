@@ -19,6 +19,14 @@ class TextChunk:
     segments: list[dict] = field(default_factory=list)   # 来源段落（含 id/location_label）
     labels: list[str] = field(default_factory=list)      # 去重后的位置标签
 
+    def labeled_text(self) -> str:
+        """标签只用于模型输入，保留原文、分段 ID 与字数。"""
+        return "\n\n".join(
+            f"【来源：{seg['location_label']}】\n{seg['text']}"
+            if seg.get("location_label") else seg["text"]
+            for seg in self.segments
+        )
+
 
 def _split_long_text(text: str, limit: int) -> list[str]:
     """单段超长时先按空行，再按长度硬切。"""

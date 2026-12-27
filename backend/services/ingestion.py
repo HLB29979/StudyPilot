@@ -103,7 +103,8 @@ async def ingest_material(
     for index, chunk in enumerate(processed_chunks):
         try:
             knowledge_points, relations = await extractor(
-                chunk.text, subject, chunk.labels
+                chunk.labeled_text() if extractor is default_extractor else chunk.text,
+                subject, chunk.labels
             )
         except Exception as exc:  # 单块失败不影响其他块，记录后继续
             warnings.append(f"第 {index + 1} 块提取失败：{exc}")

@@ -1,5 +1,8 @@
 {
   "string": [
+    { "name": "continuation_reason", "value": "用于在你的可信设备间接续当前课程、答题进度和复习日历。" },
+    { "name": "review_form_name", "value": "今日复习" },
+    { "name": "review_form_desc", "value": "查看今天的待复习任务，轻触打开学舟复习日历。" },
     {
       "name": "module_desc",
       "value": "学舟 StudyPilot 鸿蒙客户端"

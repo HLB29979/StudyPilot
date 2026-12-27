@@ -107,6 +107,18 @@ def list_materials(course_id: str, conn: sqlite3.Connection = Depends(get_db)):
     return repo.list_materials(course_id)
 
 
+@router.get("/{course_id}/segments/{segment_id}")
+def read_source(course_id: str, segment_id: int, conn: sqlite3.Connection = Depends(get_db)):
+    row = conn.execute(
+        """SELECT s.text, s.location_label, m.filename FROM source_segments s
+           JOIN materials m ON m.id = s.material_id WHERE s.id = ? AND m.course_id = ?""",
+        (segment_id, course_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="本课程未找到该来源")
+    return dict(row)
+
+
 @router.get("/{course_id}/knowledge", response_model=KnowledgeOut)
 def get_knowledge(course_id: str, conn: sqlite3.Connection = Depends(get_db)):
     """返回课程知识点、来源位置与关系边。"""

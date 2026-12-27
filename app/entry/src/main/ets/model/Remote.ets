@@ -17,6 +17,7 @@ export interface RemoteQuestion {
 
 /** POST /api/courses/{id}/exercise/generate 的请求体 */
 export interface CourseExerciseRequest {
+  kp_id?: string;
   types: string[];
   difficulty: string;
   count: number;
@@ -31,11 +32,27 @@ export interface CourseExerciseResponse {
 }
 
 /** 提交作答 */
+export interface PastAnswer {
+  attempt_id: string;
+  position: number;
+  question_id: string;
+  response: string;
+  result: string;
+  answered_at: string;
+  mode: number;
+  spent_seconds: number;
+}
+
 export interface AnswerInput {
+  attempt_id?: string;
+  position?: number;
+  spent_seconds?: number;
+  mode?: number;
   question_id: string;
   response: string;
   self_result?: string; // correct / incorrect，简答题自评
   client_event_id?: string;
+  answered_at?: string;
 }
 
 export interface AnswerBatch {
@@ -47,7 +64,12 @@ export interface AnswerSubmitBody {
 }
 
 /** 掌握度 */
+export interface RecentEvent {
+  result: string;
+  answered_at: string;
+}
 export interface MasteryPoint {
+  recent: RecentEvent[];
   kp_id: string;
   title: string;
   level: string; // insufficient / unmastered / fuzzy / mastered
@@ -91,6 +113,8 @@ export interface ProfileResponse {
 
 /** 复习计划任务 */
 export interface RemotePlanTask {
+  due_at?: number | null;
+  stage?: number;
   id: string;
   course_id: string;
   kp_id?: string | null;
@@ -102,6 +126,8 @@ export interface RemotePlanTask {
 }
 
 export interface PlanTaskInput {
+  due_at?: number;
+  stage?: number;
   id?: string;
   kp_id?: string | null;
   task_date: string;
@@ -112,9 +138,12 @@ export interface PlanTaskInput {
 export interface PlanTaskBatch {
   tasks: PlanTaskInput[];
   manual?: boolean;
+  exam_date?: string;
 }
 
 export interface PlanTaskUpdate {
+  due_at?: number;
+  stage?: number;
   task_date?: string;
   title?: string;
   status?: string;

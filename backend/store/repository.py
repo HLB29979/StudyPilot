@@ -429,6 +429,8 @@ class Repository:
         method: str,
         answered_at: str,
         client_event_id: str | None = None,
+        attempt_id: str = "", position: int = 0, response: str = "",
+        spent_seconds: int = 0, mode: int = 0,
     ) -> tuple[bool, dict]:
         """写入作答事件；同一 client_event_id 重复提交返回已有事件。"""
         if result not in ("correct", "incorrect"):
@@ -447,10 +449,12 @@ class Repository:
             self.conn.execute(
                 """
                 INSERT INTO answer_events
-                    (id, course_id, question_id, kp_id, result, method, answered_at, client_event_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, course_id, question_id, kp_id, result, method, answered_at, client_event_id,
+                     attempt_id, position, response, spent_seconds, mode)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (event_id, course_id, question_id, kp_id, result, method, answered_at, client_event_id),
+                (event_id, course_id, question_id, kp_id, result, method, answered_at, client_event_id,
+                 attempt_id, position, response, spent_seconds, mode),
             )
         except sqlite3.IntegrityError:
             # 并发重复提交：client_event_id 的唯一约束兜底
@@ -545,6 +549,9 @@ class Repository:
             if existing is not None:
                 if existing["course_id"] != course_id:
                     raise ValueError(f"任务 {task_id} 已属于其他课程")
+                kp_id = task.get("kp_id")
+                if kp_id is not None and not self.knowledge_belongs(course_id, kp_id):
+                    raise ValueError(f"知识点 {kp_id} 不属于课程 {course_id}")
                 if existing["manual"] and not manual:
                     skipped += 1
                     task_ids.append(task_id)
@@ -558,8 +565,8 @@ class Repository:
                 self.conn.execute(
                     """
                     INSERT INTO plan_tasks
-                        (id, course_id, kp_id, task_date, title, status, manual, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        (id, course_id, kp_id, task_date, title, status, manual, updated_at, due_at, stage)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         task_id,
@@ -570,6 +577,8 @@ class Repository:
                         str(task.get("status") or "pending"),
                         1 if manual else 0,
                         now,
+                        task.get("due_at"),
+                        task.get("stage", 0),
                     ),
                 )
                 created += 1
@@ -589,7 +598,11 @@ class Repository:
     ) -> None:
         sets: list[str] = ["manual = ?", "updated_at = ?"]
         params: list[Any] = [1 if manual else 0, now]
-        for field_name in ("kp_id", "task_date", "title", "status"):
+        if "task_date" in task and task.get("due_at") is None:
+            # 旧客户端只改日期时，原时间戳不能覆盖新日期。
+            sets.append("due_at = CASE WHEN task_date = ? THEN due_at ELSE NULL END")
+            params.append(task["task_date"])
+        for field_name in ("kp_id", "task_date", "title", "status", "due_at", "stage"):
             if field_name in task and task[field_name] is not None:
                 sets.append(f"{field_name} = ?")
                 params.append(task[field_name])

@@ -4,16 +4,22 @@
  * - 模拟考试：自定义考试时长，倒计时结束自动交卷，考试中不可查看答案
  * - 交卷后可查看全卷解析（你的答案 / 正确答案 / 完整解析 / 关联知识点）
  */
+import { DocumentMenu } from '../../components/DocumentMenu';
+import { exercises } from '../../service/StudyDocuments';
+import { retryAnswers } from '../../service/PracticeHistory';
+import { util } from '@kit.ArkTS';
+import { PaperDraft, takePaper, trackPaper } from '../../service/StudyContinuation';
 import { getSubjects, getKps } from '../../database/AppDatabase';
-import { pickQuestions, judge, submitPractice } from '../../service/PracticeService';
+import { practiceBank, pickQuestions, judge, submitPractice } from '../../service/PracticeService';
 import {
-  ensureQuestions,
-  submitPractice as submitPracticeRemote,
+  supplementQuestions,
+  pushPracticeReviews,
+  takePractice,
   currentLocalId,
   currentRemoteId,
   setCurrentCourse
 } from '../../service/RemoteSync';
-import { Question, Subject, KnowledgePoint } from '../../model/Entities';
+import { Question, Subject, KnowledgePoint, ReviewTask } from '../../model/Entities';
 import { GlobalData } from '../../common/GlobalData';
 import { themeOf, ThemeColors } from '../../common/Theme';
 import { pad2 } from '../../common/Utils';
@@ -43,6 +49,8 @@ export struct PracticePage {
   @State correctCount: number = 0;
   @State isLoading: boolean = false;
   @State isSubmitting: boolean = false;
+  @State saving: boolean = false;
+  @State syncHint: string = '';
   /** 模拟考试剩余秒数 */
   @State remainSec: number = 0;
   /** 模拟考试已用秒数 */
@@ -51,6 +59,8 @@ export struct PracticePage {
   @State autoSubmitted: boolean = false;
   /** 结果页是否展开全卷解析 */
   @State showPaper: boolean = false;
+  @StorageLink('arrival') @Watch('acceptPaper') arrival: number = 0;
+  private attempt: string = '';
   private timerId: number = -1;
   private lastSwitchTs: number = 0;
   private qSpent: number[] = [];
@@ -59,7 +69,85 @@ export struct PracticePage {
     return themeOf(this.darkMode);
   }
 
+  snapshotPaper(): PaperDraft | undefined {
+    if (this.stage !== 1 || !this.questions.length) return undefined;
+    const subject = this.subjects.find((s: Subject) => s.id === this.selecteSubject);
+    if (!subject) return undefined;
+    this.accumulateSpent();
+    const draft = new PaperDraft();
+    draft.course = subject.remoteId;
+    draft.localName = subject.remoteId ? '' : subject.name;
+    draft.attempt = this.attempt;
+    draft.index = this.currentIndex;
+    draft.mode = this.mode;
+    draft.minutes = this.examMinutes;
+    draft.finishAt = this.mode === 1 ? Date.now() + this.remainSec * 1000 : 0;
+    draft.spent = this.qSpent.slice();
+    for (let i = 0; i < this.questions.length; i++) {
+      const q = this.questions[i];
+      draft.keys.push(q.remoteId || q.content);
+      draft.answers.push(this.answers[i] ?? '');
+    }
+    return draft;
+  }
+
+  async acceptPaper(): Promise<void> {
+    const draft = takePaper();
+    if (!draft) return;
+    try {
+      this.subjects = await getSubjects();
+      const subject = this.subjects.find((s: Subject) => draft.course.length > 0 ?
+        s.remoteId === draft.course : !s.remoteId && s.name === draft.localName);
+      if (!subject) throw new Error('课程未同步');
+      const bank = await practiceBank(subject.id);
+      const paper: Question[] = [];
+      for (const key of draft.keys) {
+        const q = bank.find((item: Question) => (item.remoteId || item.content) === key);
+        if (!q) throw new Error('题库不一致');
+        paper.push(q);
+      }
+      const kps = await getKps(subject.id);
+      if (this.stage === 1 || this.isLoading) {
+        AppStorage.setOrCreate('studyMessage', '已保留本机正在进行的练习。');
+        return;
+      }
+      this.stopTimer();
+      this.selecteSubject = subject.id;
+      setCurrentCourse(subject.id, subject.remoteId, subject.name);
+      this.kps = kps;
+      this.selectedKp = 0;
+      this.questions = paper;
+      this.count = paper.length;
+      this.attempt = draft.attempt;
+      this.currentIndex = draft.index;
+      this.answers = draft.answers;
+      this.qSpent = draft.spent;
+      this.results = [];
+      this.spent = [];
+      this.showAnswer = false;
+      this.showPaper = false;
+      this.autoSubmitted = false;
+      this.mode = draft.mode;
+      this.examMinutes = draft.minutes;
+      this.lastSwitchTs = Date.now();
+      this.stage = 1;
+      AppStorage.setOrCreate('studyMessage', '已接续到第 ' + (this.currentIndex + 1) + ' 题');
+      if (this.mode === 1) {
+        this.remainSec = Math.max(0, Math.ceil((draft.finishAt - Date.now()) / 1000));
+        this.elapsedSec = this.examMinutes * 60 - this.remainSec;
+        if (this.remainSec > 0) this.startTimer();
+        else {
+          this.autoSubmitted = true;
+          this.submit();
+        }
+      }
+    } catch (_) {
+      AppStorage.setOrCreate('studyMessage', '两端课程或题库不一致，未恢复练习。请先同步。');
+    }
+  }
+
   async aboutToAppear(): Promise<void> {
+    trackPaper(() => this.snapshotPaper());
     try {
       this.subjects = await getSubjects();
       if (this.subjects.length > 0) {
@@ -99,25 +187,59 @@ export struct PracticePage {
       this.subjects = [];
       this.kps = [];
     }
+    const start = takePractice();
+    if (start) {
+      const subject = this.subjects.find((s: Subject) => s.id === start.subject);
+      if (subject) {
+        this.selecteSubject = subject.id;
+        setCurrentCourse(subject.id, subject.remoteId, subject.name);
+        this.kps = await getKps(subject.id);
+        this.selectedKp = start.kp;
+        if (start.ids.length) {
+          const bank = await practiceBank(subject.id);
+          const paper: Question[] = [];
+          for (const id of start.ids) {
+            const found = bank.find((q: Question) => q.id === id);
+            if (found) paper.push(found);
+          }
+          if (paper.length === start.ids.length) {
+            this.questions = paper;
+            this.count = paper.length;
+            this.beginPaper();
+          } else {
+            AppStorage.setOrCreate('studyMessage', '部分题目已失效或答案不唯一，请重新选题。');
+          }
+        }
+      }
+    }
+    await this.acceptPaper();
   }
 
   aboutToDisappear(): void {
+    trackPaper();
     // 页面销毁时释放计时器，避免后台持续计时与状态泄漏
     this.stopTimer();
   }
 
   async choose(): Promise<void> {
-    if (this.isLoading || this.isSubmitting) return;
+    if (this.isLoading || this.isSubmitting || this.saving) return;
     this.isLoading = true;
+    const subject = this.selecteSubject;
+    const kp = this.selectedKp;
+    const count = this.count;
+    const mode = this.mode;
     try {
-      // 服务端课程：题量不足时先按画像补题；离线预置课程直接跳过
-      await ensureQuestions(this.selecteSubject, this.count);
-      this.questions = await pickQuestions({
-        subjectId: this.selecteSubject,
-        kpId: this.selectedKp,
-        count: this.count,
-        mode: this.mode
-      });
+      let paper = await pickQuestions({ subjectId: subject, kpId: kp, count: count, mode: mode });
+      if (paper.length < count && this.selecteSubject === subject && this.selectedKp === kp &&
+        this.count === count && this.mode === mode) {
+        await supplementQuestions(subject, count - paper.length, kp);
+        paper = await pickQuestions({ subjectId: subject, kpId: kp, count: count, mode: mode });
+      }
+      if (this.selecteSubject !== subject || this.selectedKp !== kp || this.count !== count || this.mode !== mode) {
+        AppStorage.setOrCreate('studyMessage', '练习范围已改变，请重新开始。');
+        return;
+      }
+      this.questions = paper;
     } catch (e) {
       console.error('pickQuestions failed: ' + JSON.stringify(e));
       this.questions = [];
@@ -129,6 +251,15 @@ export struct PracticePage {
       AlertDialog.show({ message: '暂无题目，请先去知识点页添加' });
       return;
     }
+    if (this.questions.length < this.count) {
+      AppStorage.setOrCreate('studyMessage', '当前范围有 ' + this.questions.length + ' 道可用题，已按实际数量开练。');
+    }
+    this.beginPaper();
+  }
+
+  beginPaper(): void {
+    this.syncHint = '';
+    this.attempt = util.generateRandomUUID();
     this.currentIndex = 0;
     this.answers = [];
     this.results = [];
@@ -256,22 +387,29 @@ export struct PracticePage {
   }
 
   async saveRecords(): Promise<void> {
+    this.saving = true;
+    this.syncHint = '正在保存答题记录…';
+    const subject = this.selecteSubject;
+    const attempt = this.attempt;
+    const reviews: ReviewTask[] = [];
     try {
-      const ids: number[] = [];
-      for (let i = 0; i < this.questions.length; i++) {
-        ids.push(this.questions[i].id);
-      }
+      const online = this.questions.some((q: Question) => q.remoteId.length > 0);
       await submitPractice({
-        subjectId: this.selecteSubject,
-        kpId: this.selectedKp,
-        count: this.questions.length,
-        mode: this.mode
-      }, ids, this.answers, this.results, this.spent);
-      // 异步回传服务端，驱动掌握度画像；失败不影响本地结果页
-      await submitPracticeRemote(this.selecteSubject, this.questions, this.answers, this.results);
-    } catch (e) {
-      // 落库失败不影响结果页展示
-      console.error('submitPractice failed: ' + JSON.stringify(e));
+        subjectId: subject, kpId: this.selectedKp, count: this.questions.length, mode: this.mode
+      }, this.questions.map((q: Question) => q.id), this.answers.slice(), this.results.slice(),
+        this.spent.slice(), reviews, online ? attempt : '');
+      this.saving = false;
+      this.syncHint = '已保存到本机';
+      if (!online) return;
+      this.syncHint = '已保存，正在同步作答…';
+      pushPracticeReviews(subject, reviews, attempt).catch(() => console.warn('Practice reviews saved locally'));
+      const pending = await retryAnswers();
+      if (this.attempt === attempt) {
+        this.syncHint = pending === 0 ? '已同步作答，学习画像已更新' : '已保存到本机，有作答待同步。联网后进入画像页重试。';
+      }
+    } catch (_) {
+      this.saving = false;
+      this.syncHint = '答题记录保存失败，请检查本机存储。';
     }
   }
 
@@ -325,6 +463,7 @@ export struct PracticePage {
                 .borderRadius(16)
                 .onClick(() => {
                   this.selecteSubject = s.id;
+                  setCurrentCourse(s.id, s.remoteId, s.name);
                   this.selectedKp = 0;
                   this.getKpsAsync();
                 })
@@ -825,6 +964,7 @@ export struct PracticePage {
     // 整页使用 Scroll 根节点，底部按钮跟随内容，避免被裁剪不可点
     Scroll() {
       Column() {
+        Text(this.syncHint).fontSize(12).fontColor(this.t().subText).margin({ bottom: 8 })
         Text(this.autoSubmitted ? '⏰ 考试时间到，已自动交卷' :
           (this.score >= 80 ? '🎉 表现优秀' : (this.score >= 60 ? '😊 发挥不错' : '📚 再接再厉')))
           .fontSize(this.autoSubmitted ? 18 : 24)
@@ -905,6 +1045,8 @@ export struct PracticePage {
         .justifyContent(FlexAlign.Start)
         .margin({ top: 18 })
 
+        DocumentMenu({ title: '练习题与解析', label: '导出本次试题与解析', version: this.attempt,
+          content: async () => exercises(this.questions) })
         if (this.showPaper) {
           this.renderPaper()
         }
@@ -915,10 +1057,12 @@ export struct PracticePage {
             .backgroundColor(this.t().chipBg)
             .fontColor(this.t().subText)
             .onClick(() => {
+              if (this.saving) return;
               this.stage = 0;
               this.showPaper = false;
             })
           Button('查看错题本')
+            .enabled(!this.saving)
             .width(150)
             .margin({ left: 16 })
             .backgroundColor(this.t().primary)
@@ -926,7 +1070,7 @@ export struct PracticePage {
               // 返回配置页并跳转错题本（由 Index 处理导航）
               this.stage = 0;
               this.showPaper = false;
-              this.onNavigate(3);
+              this.onNavigate(5);
             })
         }
         .width('100%')

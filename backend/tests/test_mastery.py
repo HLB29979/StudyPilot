@@ -32,6 +32,9 @@ def test_mastery_levels(results, expected):
     state = compute_mastery(records(*results))
     assert state.level == expected
     assert state.answer_count == len(results)
+    if expected == "insufficient":
+        assert state.label == "待评估"
+        assert f"再完成 {2 - len(results)} 次" in state.rule
 
 
 def test_mastery_evidence_counts():

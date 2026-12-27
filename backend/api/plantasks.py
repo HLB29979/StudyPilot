@@ -37,6 +37,13 @@ def upsert_tasks(
     repo = Repository(conn)
     _require_course(repo, course_id)
     try:
+        if payload.exam_date:
+            for task in payload.tasks:
+                if not task.kp_id or not repo.knowledge_belongs(course_id, task.kp_id):
+                    raise ValueError("考试任务须关联本课程的知识点")
+                if task.task_date >= payload.exam_date:
+                    raise ValueError("复习任务应在考试日前安排")
+            conn.execute("UPDATE courses SET exam_date = ? WHERE id = ?", (payload.exam_date, course_id))
         return repo.upsert_plan_tasks(
             course_id,
             [task.model_dump() for task in payload.tasks],
@@ -93,4 +100,8 @@ def delete_task(
     task = repo.get_plan_task(task_id)
     if task is None or task["course_id"] != course_id:
         raise HTTPException(status_code=404, detail=f"任务不存在: {task_id}")
-    conn.execute("DELETE FROM plan_tasks WHERE id = ?", (task_id,))
+    if task_id.startswith("exam_"):
+        # 考前计划按固定编号重排。保留用户的删除决定，防止下次生成时复活。
+        repo.update_plan_task(course_id, task_id, {"status": "skipped"})
+    else:
+        conn.execute("DELETE FROM plan_tasks WHERE id = ?", (task_id,))

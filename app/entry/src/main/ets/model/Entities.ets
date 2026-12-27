@@ -48,6 +48,9 @@ export class Question {
 
 /** 练习会话 */
 export class Practice {
+  attempt: string = '';
+  endpoint: string = '';
+  pending: number = 0;
   id: number = 0;
   subjectId: number = 0;
   createdTime: number = 0;
@@ -77,6 +80,7 @@ export class PracticeItem {
 
 /** 复习任务 */
 export class ReviewTask {
+  courseRemoteId: string = '';
   id: number = 0;
   knowledgePointId: number = 0;
   kpName: string = '';

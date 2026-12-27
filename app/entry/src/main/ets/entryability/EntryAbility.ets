@@ -5,6 +5,10 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { initDb, getSubjectByRemoteId, getMeta } from '../database/AppDatabase';
 import { seedIfEmpty } from '../service/SeedService';
 import { syncThemeToDark } from '../common/Theme';
+import { BASE_URL_KEY, DEFAULT_BASE_URL } from '../common/Config';
+import { retryAnswers } from '../service/PracticeHistory';
+import { startReviewSignals, refreshReviewSignals } from '../service/ReviewSignals';
+import { configureContinuation, continueStudy, resumeStudy, showReview } from '../service/StudyContinuation';
 
 const DOMAIN = 0x0000;
 // PersistentStorage 为全局声明，无需 import
@@ -16,10 +20,52 @@ const MAX_W = 1680;
 const MAX_H = 1000;
 
 export default class EntryAbility extends UIAbility {
+  private ready: boolean = false;
+  private waiting: Want | undefined = undefined;
+  private windowStage: window.WindowStage | undefined = undefined;
+
+  private acceptWant(want: Want, launch: AbilityConstant.LaunchParam): void {
+    if (launch.launchReason === AbilityConstant.LaunchReason.CONTINUATION) {
+      this.waiting = want;
+      if (this.ready) this.receive();
+    } else if (want.parameters?.['studyRoute'] === 'review') {
+      showReview();
+    }
+  }
+
+  private async receive(): Promise<void> {
+    const want = this.waiting;
+    this.waiting = undefined;
+    if (!want) return;
+    try {
+      await resumeStudy(this.context, want);
+    } catch (e) {
+      AppStorage.setOrCreate('studyMessage', (e as Error).message || '接续失败，请确认服务端及设备权限。');
+    }
+  }
+
+  onNewWant(want: Want, launch: AbilityConstant.LaunchParam): void {
+    this.acceptWant(want, launch);
+  }
+
+  async onContinue(params: Record<string, Object>): Promise<AbilityConstant.OnContinueResult> {
+    try {
+      return await continueStudy(this.context, params);
+    } catch (_) {
+      return AbilityConstant.OnContinueResult.REJECT;
+    }
+  }
+
+  onWindowStageRestore(stage: window.WindowStage): void {
+    if (this.windowStage !== stage) this.onWindowStageCreate(stage);
+  }
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.acceptWant(want, launchParam);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
     // 深色模式选择持久化（用户可在设置页切换）
     try {
+      PersistentStorage.persistProp(BASE_URL_KEY, DEFAULT_BASE_URL);
       PersistentStorage.persistProp('darkMode', false);
       // 三态主题：0=跟随系统 1=浅色 2=深色（持久化）
       PersistentStorage.persistProp('themeMode', 0);
@@ -45,7 +91,7 @@ export default class EntryAbility extends UIAbility {
           hilog.error(DOMAIN, 'testTag', 'Failed to load the content. Cause: %{public}s', JSON.stringify(err));
           return;
         }
-        hilog.info(DOMAIN, 'testTag', 'Succeeded in loading the content.');
+        this.activateStudyServices();
       });
     };
     initDb(this.context).then((ok: boolean) => {
@@ -113,12 +159,24 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('seedTick', v + 1);
   }
 
+  private async activateStudyServices(): Promise<void> {
+    try {
+      startReviewSignals();
+      retryAnswers();
+      await configureContinuation(this.context);
+    } catch (_) {
+      console.warn('Device does not support automatic continuation');
+    }
+    this.ready = true;
+    await this.receive();
+  }
+
   onDestroy(): void {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onDestroy');
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
-    // Main window is created, set main page for this ability
+    this.windowStage = windowStage;
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageCreate');
 
     // 先完成数据库初始化与种子写入，再加载页面，彻底消除"页面早于 DB 就绪"的竞态
@@ -183,11 +241,16 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
-    // Main window is destroyed, release UI related resources
+    this.windowStage = undefined;
+    this.ready = false;
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageDestroy');
   }
 
   onForeground(): void {
+    if (this.ready) {
+      refreshReviewSignals();
+      retryAnswers();
+    }
     // Ability has brought to foreground
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
   }

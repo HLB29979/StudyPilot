@@ -1,6 +1,10 @@
 /**
  * 知识图谱：读取服务端知识点与关系，Canvas 环形布局可视化，下方给出关系明细。
  */
+import { cachedGraph } from '../../service/StudyDocuments';
+import { preparePractice } from '../../service/RemoteSync';
+import { getKpByRemoteId, setMeta } from '../../database/AppDatabase';
+import { showPoint } from '../../service/SourceReader';
 import { ApiClient } from '../../service/ApiClient';
 import { themeOf, ThemeColors } from '../../common/Theme';
 import { KnowledgeGraph, KnowledgePoint, Relation } from '../../model/Knowledge';
@@ -19,6 +23,32 @@ export struct GraphPage {
   @State canvasW: number = 800;
   @State canvasH: number = 460;
   @State canvasReady: boolean = false;
+  @State offline: boolean = false;
+  private nodeX: number[] = [];
+  private nodeY: number[] = [];
+
+  async openNode(x: number, y: number): Promise<void> {
+    let best = -1;
+    let distance = 34;
+    for (let i = 0; i < this.nodeX.length; i++) {
+      const d = Math.hypot(this.nodeX[i] - x, this.nodeY[i] - y);
+      if (d < distance) {
+        best = i;
+        distance = d;
+      }
+    }
+    if (best < 0 || !this.points[best]) return;
+    const point = this.points[best];
+    const kp = await getKpByRemoteId(point.id);
+    if (!kp) {
+      showPoint(this.remoteCourseId, point.title, point.description, point.sources);
+      return;
+    }
+    showPoint(this.remoteCourseId, point.title, point.description, point.sources, () => {
+      preparePractice(kp.subjectId, kp.id, []);
+      this.onNavigate(4);
+    });
+  }
   private settings: RenderingContextSettings = new RenderingContextSettings(true);
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
 
@@ -44,12 +74,24 @@ export struct GraphPage {
     this.loading = true;
     this.errorText = '';
     try {
-      const graph: KnowledgeGraph = await ApiClient.getKnowledge(this.remoteCourseId);
+      const course = this.remoteCourseId;
+      const graph: KnowledgeGraph = await ApiClient.getKnowledge(course);
+      if (course !== this.remoteCourseId) return;
+      this.offline = false;
+      await setMeta('graph:' + course, JSON.stringify(graph));
       this.points = graph.knowledge_points;
       this.relations = graph.relations;
       this.draw();
     } catch (err) {
-      this.errorText = (err as Error).message;
+      const saved = await cachedGraph(this.remoteCourseId);
+      if (saved) {
+        this.offline = true;
+        this.points = saved.knowledge_points;
+        this.relations = saved.relations;
+        this.draw();
+      } else {
+        this.errorText = (err as Error).message;
+      }
     } finally {
       this.loading = false;
     }
@@ -116,6 +158,8 @@ export struct GraphPage {
     }
 
     // 关系边：同一对知识点只画一条，避免重复关系叠线
+    this.nodeX = xs;
+    this.nodeY = ys;
     const drawn: Set<string> = new Set<string>();
     for (let i = 0; i < this.relations.length; i++) {
       const rel: Relation = this.relations[i];
@@ -255,7 +299,10 @@ export struct GraphPage {
             .width('100%')
             .padding({ left: 4, right: 4 })
 
+            Text(this.offline ? '离线图谱 · 点击节点查看已同步的要点与来源' : '点击圆形节点查看要点、来源和关联练习')
+              .fontSize(12).fontColor(this.t().muted)
             Canvas(this.ctx)
+              .onClick((event: ClickEvent) => { this.openNode(event.x, event.y); })
               .width('100%')
               .height(460)
               .backgroundColor(this.t().card)
