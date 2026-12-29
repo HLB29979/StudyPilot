@@ -1,6 +1,6 @@
 /**
  * 练习自测：配置 -> 答题 -> 结果
- * - 日常练习：可随时查看答案与解析
+ * - 日常练习：交卷后查看答案与解析
  * - 模拟考试：自定义考试时长，倒计时结束自动交卷，考试中不可查看答案
  * - 交卷后可查看全卷解析（你的答案 / 正确答案 / 完整解析 / 关联知识点）
  */
@@ -44,7 +44,6 @@ export struct PracticePage {
   @State results: boolean[] = [];
   @State seconds: number[] = [];
   @State spent: number[] = [];
-  @State showAnswer: boolean = false;
   @State score: number = 0;
   @State correctCount: number = 0;
   @State isLoading: boolean = false;
@@ -124,7 +123,6 @@ export struct PracticePage {
       this.qSpent = draft.spent;
       this.results = [];
       this.spent = [];
-      this.showAnswer = false;
       this.showPaper = false;
       this.autoSubmitted = false;
       this.mode = draft.mode;
@@ -271,7 +269,6 @@ export struct PracticePage {
     }
     this.score = 0;
     this.correctCount = 0;
-    this.showAnswer = false;
     this.showPaper = false;
     this.autoSubmitted = false;
     this.elapsedSec = 0;
@@ -331,7 +328,6 @@ export struct PracticePage {
     if (this.currentIndex > 0) {
       this.accumulateSpent();
       this.currentIndex -= 1;
-      this.showAnswer = false;
     }
   }
 
@@ -339,7 +335,6 @@ export struct PracticePage {
     if (this.currentIndex < this.questions.length - 1) {
       this.accumulateSpent();
       this.currentIndex += 1;
-      this.showAnswer = false;
     } else {
       this.submit();
     }
@@ -368,7 +363,6 @@ export struct PracticePage {
       this.score = this.questions.length > 0 ? Math.round(correct / this.questions.length * 100) : 0;
       this.correctCount = correct;
       this.stage = 2;
-      this.showAnswer = false;
       // 记录上一次结果
       GlobalData.lastResultQuestions = this.questions;
       GlobalData.lastResultAnswers = this.answers;
@@ -742,9 +736,8 @@ export struct PracticePage {
               .width('100%')
             // 选项
             this.renderOptions()
-            if (this.showAnswer) {
-              this.renderAnswerPanel()
-            }
+            Text('交卷后可查看正确答案与解析')
+              .fontSize(12).fontColor(this.t().muted).margin({ top: 12 })
           }
           .width('100%')
           .padding(20)
@@ -761,16 +754,6 @@ export struct PracticePage {
               .onClick(() => {
                 this.goPrev();
               })
-            if (this.mode === 0) {
-              Button('查看答案')
-                .layoutWeight(1)
-                .margin({ left: 12 })
-                .backgroundColor(this.t().chipBg)
-                .fontColor(this.t().subText)
-                .onClick(() => {
-                  this.showAnswer = true;
-                })
-            }
             Button(this.currentIndex < this.questions.length - 1 ? '下一题' : '交卷')
               .layoutWeight(1)
               .margin({ left: 12 })
@@ -860,16 +843,6 @@ export struct PracticePage {
     }
   }
 
-  currentAnswer(): string {
-    if (this.questions.length === 0) return '';
-    return this.questions[this.currentIndex].answer;
-  }
-
-  currentExplanation(): string {
-    if (this.questions.length === 0) return '';
-    return this.questions[this.currentIndex].explanation;
-  }
-
   isSelected(letter: string): boolean {
     const cur = this.answers[this.currentIndex];
     return cur !== undefined && cur.indexOf(letter) >= 0;
@@ -923,40 +896,6 @@ export struct PracticePage {
     } catch (e) {
       return [];
     }
-  }
-
-  @Builder
-  renderAnswerPanel() {
-    Column() {
-      Text('你的答案：' + (this.answers[this.currentIndex] !== undefined ?
-        this.answerDisplay(this.questions[this.currentIndex], this.answers[this.currentIndex]) : '未作答'))
-        .fontSize(13)
-        .fontColor(this.t().subText)
-        .alignSelf(ItemAlign.Start)
-        .margin({ bottom: 4 })
-      Text('正确答案：' + this.answerDisplay(this.questions[this.currentIndex], this.currentAnswer()))
-        .fontSize(14)
-        .fontColor(this.t().ok)
-        .alignSelf(ItemAlign.Start)
-        .margin({ bottom: 4 })
-      Text('解析：' + (this.currentExplanation() === '' ? '暂无解析' : this.currentExplanation()))
-        .fontSize(13)
-        .fontColor(this.t().subText)
-        .lineHeight(20)
-        .alignSelf(ItemAlign.Start)
-      if (this.questions[this.currentIndex].kpNames !== '') {
-        Text('关联知识点：' + this.questions[this.currentIndex].kpNames)
-          .fontSize(12)
-          .fontColor(this.t().primary)
-          .alignSelf(ItemAlign.Start)
-          .margin({ top: 6 })
-      }
-    }
-    .width('100%')
-    .padding(12)
-    .margin({ top: 16 })
-    .borderRadius(8)
-    .border({ width: 1, color: this.t().selectedBg })
   }
 
   @Builder

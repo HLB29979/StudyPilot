@@ -106,7 +106,7 @@ export class WeakStat {
   score: number = 0;
 }
 
-/** 某知识点随练习场次的正确率趋势点 */
+/** 全学科随练习场次的正确率趋势点 */
 export class TrendPoint {
   label: string = ''; // 场次序号或日期
   rate: number = 0;
@@ -117,12 +117,6 @@ export class DailyHeat {
   day: string = '';
   practiceCount: number = 0;
   correctRate: number = 0;
-}
-
-/** 能力维度（雷达图） */
-export class DimStat {
-  name: string = '';
-  score: number = 0; // 0-100
 }
 
 /** 总览统计 */

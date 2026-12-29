@@ -14,6 +14,7 @@ export struct HomePage {
   };
   @StorageLink('darkMode') darkMode: boolean = false;
   @StorageLink('seedTick') @Watch('onSeedTick') seedTick: number = 0;
+  @State wideCards: boolean = false;
   @State weakList: WeakStat[] = [];
   @State dueTasks: ReviewTask[] = [];
   @State heat: DailyHeat[] = [];
@@ -211,8 +212,8 @@ export struct HomePage {
         .width('100%')
         .margin({ bottom: 6 })
 
-        // ---- 双栏：薄弱点 Top5 / 复习待办 ----
-        Row() {
+        // 按内容区实际宽度换行，避免侧栏或手机挤压卡片。
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Start }) {
           // 薄弱点 Top5
           Column() {
             Text('🎯 本机练习弱项 Top5')
@@ -233,10 +234,11 @@ export struct HomePage {
                     .fontSize(14)
                     .fontColor(this.t().text)
                     .maxLines(1)
-                    .width(110)
+                    .layoutWeight(3)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                   Progress({ value: w.score, total: 100, type: ProgressType.Linear })
-                    .width(110)
+                    .layoutWeight(2)
+                    .margin({ left: 8 })
                     .color(this.rateColor(w.score))
                     .height(6)
                   Text(w.score + '')
@@ -250,11 +252,11 @@ export struct HomePage {
               }, (w: WeakStat) => w.kpId.toString() + w.kpName)
             }
           }
-          .layoutWeight(1)
+          .width(this.wideCards ? '49%' : '100%')
           .padding(16)
           .backgroundColor(this.t().card)
           .borderRadius(12)
-          .margin({ right: 12 })
+          .margin({ bottom: 12 })
 
           // 复习待办
           Column() {
@@ -281,12 +283,12 @@ export struct HomePage {
                 Row() {
                   Text('🔁')
                     .fontSize(14)
-                  Text(t.kpName)
+                  Text(t.kpName || t.note || '复习任务')
+                    .layoutWeight(1)
                     .fontSize(14)
                     .margin({ left: 8 })
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Blank()
                   Text('阶段' + (t.stage + 1))
                     .fontSize(12)
                     .fontColor(this.t().primary)
@@ -299,13 +301,16 @@ export struct HomePage {
               }, (t: ReviewTask) => t.id.toString() + t.kpName)
             }
           }
-          .layoutWeight(1)
+          .width(this.wideCards ? '49%' : '100%')
           .padding(16)
           .backgroundColor(this.t().card)
           .borderRadius(12)
         }
         .width('100%')
-        .margin({ bottom: 16 })
+        .onAreaChange((_, area) => {
+          this.wideCards = Number(area.width) >= 600;
+        })
+        .margin({ bottom: this.wideCards ? 4 : 16 })
 
         // ---- 学科正确率 ----
         Column() {
@@ -325,7 +330,7 @@ export struct HomePage {
               Row() {
                 Text(s.name)
                   .fontSize(13)
-                  .width(140)
+                  .width('38%')
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                 Progress({ value: s.rate, total: 100, type: ProgressType.Linear })

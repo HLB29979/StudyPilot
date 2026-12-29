@@ -2,8 +2,8 @@
  * 薄弱点分析服务：聚合作答记录 -> 计算指标 -> 薄弱度评分 -> 趋势数据
  * score = W_ERR_RATE*错误率 + W_STREAK*min(连续出错,5)/5 + W_RECENT*(1/(最近出错天数+1))
  */
-import { getPracticeItems, getKps, getStore } from '../database/AppDatabase';
-import { PracticeItem, WeakStat, TrendPoint, DailyHeat, DimStat } from '../model/Entities';
+import { getPractices, getPracticeItems, getStore } from '../database/AppDatabase';
+import { PracticeItem, WeakStat, TrendPoint, DailyHeat } from '../model/Entities';
 import { clamp, daysSince } from '../common/Utils';
 
 /** 读取题目 -> 知识点的映射 */
@@ -123,51 +123,16 @@ export function calcScore(ws: WeakStat): number {
   return Math.round((errPart + streakPart + recentPart) * 100);
 }
 
-/** 某个知识点的趋势：最近 N 场练习的正确率 */
-export async function getKpTrend(kpId: number): Promise<TrendPoint[]> {
-  const qkMap = await loadQuestionKpMap();
-  const items = await getPracticeItems();
-
-  const qids: number[] = [];
-  qkMap.forEach((v, k) => {
-    if (v.indexOf(kpId) >= 0) qids.push(k);
+// 每场只计一次，跨学科按完成时间取最近十场，保留时间顺序。
+export async function getOverallTrend(): Promise<TrendPoint[]> {
+  const sessions = (await getPractices()).filter(p => p.totalCount > 0)
+    .sort((a, b) => a.createdTime - b.createdTime || a.id - b.id).slice(-10);
+  return sessions.map((p, i) => {
+    const point = new TrendPoint();
+    point.label = '第' + (i + 1) + '场';
+    point.rate = p.correctCount / p.totalCount;
+    return point;
   });
-  if (qids.length === 0) return [];
-
-  // 按练习场次聚合
-  const byPractice: Map<number, number[]> = new Map<number, number[]>(); // practiceId -> [total, correct, ts]
-  const practiceTs: Map<number, number> = new Map<number, number>();
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i];
-    if (qids.indexOf(it.questionId) < 0) continue;
-    let agg = byPractice.get(it.practiceId);
-    if (agg === undefined) {
-      agg = [0, 0, it.createdTime];
-      byPractice.set(it.practiceId, agg);
-    }
-    agg[0] += 1;
-    if (it.isCorrect === 1) agg[1] += 1;
-    practiceTs.set(it.practiceId, it.createdTime);
-  }
-
-  const keys: number[] = Array.from(byPractice.keys());
-  keys.sort((a, b) => {
-    const ta = practiceTs.get(a) as number;
-    const tb = practiceTs.get(b) as number;
-    return ta - tb;
-  });
-
-  const trend: TrendPoint[] = [];
-  for (let i = 0; i < keys.length; i++) {
-    const agg = byPractice.get(keys[i]);
-    if (agg === undefined) continue;
-    const d = new Date(agg[2]);
-    const tp = new TrendPoint();
-    tp.label = (d.getMonth() + 1) + '/' + d.getDate();
-    tp.rate = agg[0] > 0 ? agg[1] / agg[0] : 0;
-    trend.push(tp);
-  }
-  return trend;
 }
 
 /** 每日热力：近 N 天每日练习数与正确率 */
@@ -198,49 +163,4 @@ export async function getDailyHeat(subjectId: number, days: number): Promise<Dai
   });
   heat.sort((a, b) => (a.day < b.day ? -1 : 1));
   return heat;
-}
-
-/** 能力维度：按知识点上级分类聚合平均薄弱度（雷达图数据）
- *  纯内存聚合，避免嵌套 ResultSet 与 NULL 读取 */
-export async function getDimStats(): Promise<DimStat[]> {
-  const ws = await getWeakStats();
-  const kps = await getKps(0);
-
-  const nameById: Map<number, string> = new Map<number, string>();
-  for (let i = 0; i < kps.length; i++) {
-    nameById.set(kps[i].id, kps[i].name);
-  }
-  // kpId -> 上级分类名（无上级则归为“未分类”）
-  const parentNameOf: Map<number, string> = new Map<number, string>();
-  for (let i = 0; i < kps.length; i++) {
-    const pid = kps[i].parentId;
-    let parentName = '未分类';
-    if (pid > 0) {
-      const pn = nameById.get(pid);
-      if (pn !== undefined && pn !== '') parentName = pn;
-    }
-    parentNameOf.set(kps[i].id, parentName);
-  }
-
-  const sumMap: Map<string, number> = new Map<string, number>();
-  const cntMap: Map<string, number> = new Map<string, number>();
-  for (let i = 0; i < ws.length; i++) {
-    const key = parentNameOf.get(ws[i].kpId);
-    if (key === undefined) continue;
-    const curSum = sumMap.get(key);
-    sumMap.set(key, (curSum === undefined ? 0 : curSum) + ws[i].score);
-    const curCnt = cntMap.get(key);
-    cntMap.set(key, (curCnt === undefined ? 0 : curCnt) + 1);
-  }
-
-  const dims: DimStat[] = [];
-  sumMap.forEach((sum: number, name: string) => {
-    const cnt = cntMap.get(name);
-    const c = cnt === undefined ? 0 : cnt;
-    const d = new DimStat();
-    d.name = name;
-    d.score = c > 0 ? Math.round(sum / c) : 0;
-    dims.push(d);
-  });
-  return dims;
 }

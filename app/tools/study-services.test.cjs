@@ -546,3 +546,44 @@ test('离线提纲保留来源位置，习题导出保留答案和解析，计�
   const text = docs.schedule([{dueAt:new Date(2027,0,8,21,15).getTime(),note:'例题',stage:1,kpName:'栈'}]);
   assert.match(text, /21:15  栈 · 第 2 轮 · 例题/);
 });
+
+function subjectPlanner() {
+  return load('service/SubjectPlan',{'../common/Utils':load('common/Utils',{})});
+}
+test('按学科排程先复习易错点，再覆盖未练习和已做对的知识点',()=>{
+  const {dailyReviews}=subjectPlanner();
+  const points=[1,2,3,4,5,6,7,8].map(id=>({id,sortOrder:id}));
+  const original=points.slice();
+  const rows=dailyReviews(points,[{kpId:8,score:67,wrong:2},{kpId:1,score:0,wrong:0}],new Date(2027,0,31,19).getTime(),3);
+  assert.deepEqual(rows.map(r=>r.point.id),[8,2,3,4,5,6,7,1]);
+  assert.deepEqual(rows.map(r=>new Date(r.due).getDate()),[31,31,31,1,1,1,2,2]);
+  assert.deepEqual(points,original);
+});
+test('知识点不足时轮换，跨年仍保持选定时间，空学科不写计划',()=>{
+  const {dailyReviews}=subjectPlanner();
+  const start=new Date(2026,11,30,9,15).getTime();
+  const rows=dailyReviews([{id:1},{id:2}],[],start,7);
+  assert.deepEqual(rows.map(r=>r.point.id),[1,2,1,2,1,2,1]);
+  assert.equal(new Date(rows[2].due).getFullYear(),2027);
+  assert.ok(rows.every(r=>new Date(r.due).getHours()===9&&new Date(r.due).getMinutes()===15));
+  assert.deepEqual(dailyReviews([],[],start,3),[]);
+});
+test('同一计划不重复，不覆盖已完成或手动顺延的任务',()=>{
+  const {dailyReviews,newDailyTasks}=subjectPlanner();
+  const rows=dailyReviews([{id:1,name:'栈',remoteId:'kp1'}],[],new Date(2027,0,1,9).getTime(),3);
+  const first=newDailyTasks('subject1',rows,[],'');
+  assert.equal(first.length,3);
+  assert.deepEqual(newDailyTasks('subject1',rows,first,''),[]);
+  const prior=[{...first[0],status:'done'},{...first[1],manual:1,task_date:'2027-02-01'}];
+  assert.deepEqual(newDailyTasks('subject1',rows,prior,''),[first[2]]);
+  assert.throws(()=>newDailyTasks('subject1',[{point:{},due:rows[0].due}],[],''),/同步/);
+});
+test('整体趋势合并不同学科、保留同日场次、忽略空卷，只取最近十场',async()=>{
+  const sessions=Array.from({length:12},(_,i)=>({createdTime:100,id:i,subjectId:i%2,totalCount:12,correctCount:i})).reverse();
+  const service=load('service/WeaknessService',{
+    '../database/AppDatabase':{getPractices:async()=>[{createdTime:102,id:20,totalCount:0},...sessions]},
+    '../model/Entities':load('model/Entities',{}),'../common/Utils':load('common/Utils',{})
+  });
+  const trend=await service.getOverallTrend();
+  assert.deepEqual(trend.map(r=>r.rate),Array.from({length:10},(_,i)=>(i+2)/12));
+});

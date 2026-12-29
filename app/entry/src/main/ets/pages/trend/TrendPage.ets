@@ -1,20 +1,18 @@
 /**
- * 趋势分析：总体统计 + 知识点选择 -> 正确率折线图（Canvas 自绘）+ 能力雷达图 + 反复出错主题榜
+ * 趋势分析：总体统计 + 全部学科最近十场正确率折线图（Canvas 自绘）+ 能力雷达图 + 反复出错主题榜
  */
-import { getWeakStats, getKpTrend, getDimStats } from '../../service/WeaknessService';
-import { getOverallStats } from '../../service/StatsService';
-import { getKps } from '../../database/AppDatabase';
-import { WeakStat, TrendPoint, KnowledgePoint, DimStat, OverallStat } from '../../model/Entities';
+import { getWeakStats, getOverallTrend } from '../../service/WeaknessService';
+import { getOverallStats, getSubjectStats } from '../../service/StatsService';
+import { WeakStat, TrendPoint, SubjectStat, OverallStat } from '../../model/Entities';
 import { themeOf, ThemeColors } from '../../common/Theme';
 
 @Component
 export struct TrendPage {
   @StorageLink('darkMode') @Watch('onThemeChanged') darkMode: boolean = false;
+  @State showDetails: boolean = false;
   @State stats: WeakStat[] = [];
-  @State kps: KnowledgePoint[] = [];
-  @State selectedKp: number = 0;
   @State trend: TrendPoint[] = [];
-  @State dims: DimStat[] = [];
+  @State dims: SubjectStat[] = [];
   @State overall: OverallStat = new OverallStat();
   private chartCtrl: ChartCtrl = new ChartCtrl();
   private radarCtrl: RadarCtrl = new RadarCtrl();
@@ -24,17 +22,10 @@ export struct TrendPage {
   }
 
   aboutToAppear(): void {
-    this.loadAll();
-  }
-
-  async loadAll(): Promise<void> {
-    try {
-      this.kps = await getKps(0);
-    } catch (e) {
-      console.error('load trend kps failed: ' + JSON.stringify(e));
-      this.kps = [];
-    }
-    await this.refresh();
+    const font = Math.round(this.getUIContext().vp2px(11));
+    this.chartCtrl.fontPx = font;
+    this.radarCtrl.fontPx = font;
+    this.refresh();
   }
 
   onThemeChanged(): void {
@@ -44,8 +35,9 @@ export struct TrendPage {
 
   async refresh(): Promise<void> {
     try {
-      this.stats = await getWeakStats();
-      this.dims = await getDimStats();
+      this.stats = (await getWeakStats()).filter(item => item.wrong > 0);
+      this.dims = (await getSubjectStats()).filter(item => item.count > 0)
+        .sort((a, b) => b.count - a.count || a.subjectId - b.subjectId);
     } catch (e) {
       console.error('trend weakness load failed: ' + JSON.stringify(e));
     }
@@ -54,35 +46,15 @@ export struct TrendPage {
     } catch (e) {
       console.error('trend overall load failed: ' + JSON.stringify(e));
     }
-    this.selectedKp = this.stats.length > 0 ? this.stats[0].kpId : 0;
-    if (this.selectedKp > 0) {
-      try {
-        this.trend = await getKpTrend(this.selectedKp);
-      } catch (e) {
-        this.trend = [];
-      }
-    } else {
+    try {
+      this.trend = await getOverallTrend();
+    } catch (e) {
       this.trend = [];
     }
     setTimeout(() => {
       this.chartCtrl.draw(this.trend, this.darkMode);
       this.radarCtrl.draw(this.dims, this.darkMode);
     }, 120);
-  }
-
-  async selectKp(id: number): Promise<void> {
-    this.selectedKp = id;
-    this.trend = await getKpTrend(id);
-    setTimeout(() => {
-      this.chartCtrl.draw(this.trend, this.darkMode);
-    }, 100);
-  }
-
-  kpName(id: number): string {
-    for (let i = 0; i < this.kps.length; i++) {
-      if (this.kps[i].id === id) return this.kps[i].name;
-    }
-    return '全部';
   }
 
   build() {
@@ -94,29 +66,6 @@ export struct TrendPage {
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 16, bottom: 12 })
-
-      // 知识点选择
-      Scroll() {
-        Row() {
-          ForEach(this.kps, (kp: KnowledgePoint) => {
-            Text(kp.name)
-              .fontSize(13)
-              .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-              .margin({ right: 8 })
-              .backgroundColor(this.selectedKp === kp.id ? this.t().primary : this.t().chipBg)
-              .fontColor(this.selectedKp === kp.id ? '#FFFFFF' : this.t().subText)
-              .borderRadius(16)
-              .onClick(() => {
-                this.selectKp(kp.id);
-              })
-          }, (kp: KnowledgePoint) => kp.id.toString())
-        }
-        .padding({ left: 20, right: 20, bottom: 8 })
-      }
-      .scrollable(ScrollDirection.Horizontal)
-      .width('100%')
-      .edgeEffect(EdgeEffect.Spring)
-      .scrollBar(BarState.Off)
 
       // 总体统计横条
       Row() {
@@ -133,7 +82,7 @@ export struct TrendPage {
           // 折线图卡片（Canvas）
           Column() {
             Row() {
-              Text(this.kpName(this.selectedKp) + ' · 正确率趋势')
+              Text('整体能力趋势')
                 .fontSize(15)
                 .fontWeight(FontWeight.Medium)
               Blank()
@@ -141,6 +90,8 @@ export struct TrendPage {
             .width('100%')
             .margin({ bottom: 8 })
 
+            Text('全部学科 · 最近 ' + this.trend.length + ' 场练习与考试，按时间从早到晚显示每场正确率')
+              .fontSize(12).fontColor(this.t().muted).width('100%')
             if (this.trend.length === 0) {
               Text('暂无可绘制的练习数据，先去做几组练习吧')
                 .fontSize(14)
@@ -165,32 +116,40 @@ export struct TrendPage {
           // 能力雷达图
           Column() {
             Row() {
-              Text('🧭 能力维度雷达')
+              Text('学科能力对比')
                 .fontSize(15)
                 .fontWeight(FontWeight.Medium)
               Blank()
-              Text('按本机练习统计，得分越高越薄弱')
+              Text('累计正确率 · 越高越好')
                 .fontSize(11)
                 .fontColor(this.t().muted)
             }
             .width('100%')
             .margin({ bottom: 8 })
 
-            if (this.dims.length < 3) {
-              Text('练习数据不足，至少覆盖 3 个主题后可查看雷达')
-                .fontSize(14)
-                .fontColor(this.t().muted)
-                .height(220)
-                .margin({ top: 40 })
-                .alignSelf(ItemAlign.Center)
-            } else {
+            if (this.dims.length >= 3) {
+              if (this.dims.length > 6) {
+                Text('雷达图显示作答最多的 6 门学科').fontSize(12).fontColor(this.t().muted)
+              }
               Canvas(this.radarCtrl.ctx)
                 .width('100%')
                 .height(220)
                 .onReady(() => {
                   this.radarCtrl.draw(this.dims, this.darkMode);
                 })
+            } else {
+              Text('完成至少 3 门学科的练习后可查看雷达图').fontSize(13)
+                .fontColor(this.t().muted).margin({ top: 8 })
             }
+            ForEach(this.dims, (subject: SubjectStat) => {
+              Row({ space: 10 }) {
+                Text(subject.name).fontSize(13).layoutWeight(1).maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(subject.correct + ' / ' + subject.count + ' 题').fontSize(12).fontColor(this.t().muted)
+                Text(subject.rate + '%').fontSize(14).fontColor(this.t().primary)
+                  .width(44).textAlign(TextAlign.End)
+              }.width('100%').margin({ top: 10 })
+            }, (subject: SubjectStat) => subject.subjectId.toString())
           }
           .width('100%')
           .padding(16)
@@ -200,17 +159,19 @@ export struct TrendPage {
 
           // 反复出错主题榜
           Column() {
-            Text('🔥 反复出错主题榜')
+            Text(this.showDetails ? '收起知识点弱项明细  ▴' : '查看知识点弱项明细  ▾')
+              .fontColor(this.t().primary)
+              .onClick(() => { this.showDetails = !this.showDetails; })
               .fontSize(15)
               .fontWeight(FontWeight.Medium)
               .alignSelf(ItemAlign.Start)
               .margin({ bottom: 12 })
 
-            if (this.stats.length === 0) {
+            if (this.showDetails && this.stats.length === 0) {
               Text('暂无数据')
                 .fontSize(13)
                 .fontColor(this.t().muted)
-            } else {
+            } else if (this.showDetails) {
               ForEach(this.stats, (w: WeakStat, index: number) => {
                 Row() {
                   Text((index + 1) + '')
@@ -253,9 +214,6 @@ export struct TrendPage {
                 .borderRadius(8)
                 .backgroundColor(this.t().panel)
                 .border({ width: 1, color: w.score >= 60 ? this.t().dangerBorder : this.t().border })
-                .onClick(() => {
-                  this.selectKp(w.kpId);
-                })
               }, (w: WeakStat, index: number) => w.kpId.toString() + index.toString())
             }
           }
@@ -319,6 +277,7 @@ struct MiniStat {
 
 /** 自绘折线图控制 */
 class ChartCtrl {
+  fontPx: number = 12;
   public settings: RenderingContextSettings = new RenderingContextSettings(true);
   public ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
 
@@ -343,7 +302,6 @@ class ChartCtrl {
     }
 
     const n = points.length;
-    const minRate = 0; // 固定 0-100%
     const x0 = pad;
     const x1 = w - 30;
     const yTop = pad;
@@ -365,7 +323,7 @@ class ChartCtrl {
     ctx.stroke();
 
     // 点 + 标签
-    ctx.font = '11px sans-serif';
+    ctx.font = this.fontPx + 'px sans-serif';
     for (let i = 0; i < n; i++) {
       const x = n === 1 ? (x0 + x1) / 2 : x0 + (x1 - x0) * i / (n - 1);
       const y = yBot - (yBot - yTop) * clamp(points[i].rate);
@@ -377,11 +335,14 @@ class ChartCtrl {
       ctx.lineWidth = 2;
       ctx.stroke();
 
+      const step = Math.max(1, Math.ceil(50 * (n - 1) / Math.max(1, x1 - x0)));
+      if (i !== n - 1 && (i % step !== 0 || (i > 0 && n - 1 - i < step))) continue;
+      ctx.font = this.fontPx + 'px sans-serif';
       ctx.fillStyle = pal.muted;
       ctx.textAlign = 'center';
       ctx.fillText(points[i].label, x, h - 12);
       ctx.fillStyle = pal.text;
-      ctx.font = 'bold 11px sans-serif';
+      ctx.font = 'bold ' + this.fontPx + 'px sans-serif';
       ctx.fillText(Math.round(points[i].rate * 100) + '%', x, y - 10);
     }
   }
@@ -395,10 +356,11 @@ function clamp(v: number): number {
 
 /** 自绘雷达图控制 */
 class RadarCtrl {
+  fontPx: number = 12;
   public settings: RenderingContextSettings = new RenderingContextSettings(true);
   public ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
 
-  draw(dims: DimStat[], dark: boolean): void {
+  draw(dims: SubjectStat[], dark: boolean): void {
     const pal = themeOf(dark);
     const ctx = this.ctx;
     const w = ctx.width > 0 ? ctx.width : 700;
@@ -406,7 +368,7 @@ class RadarCtrl {
     ctx.clearRect(0, 0, w, h);
     if (dims.length < 3) return;
 
-    const n = dims.length;
+    const n = Math.min(dims.length, 6);
     const cx = w / 2;
     const cy = h / 2 + 6;
     const R = Math.min(w / 2, h / 2) - 46;
@@ -444,7 +406,7 @@ class RadarCtrl {
     ctx.beginPath();
     for (let i = 0; i < n; i++) {
       const a = -Math.PI / 2 + i * 2 * Math.PI / n;
-      const v = clamp(dims[i].score / 100);
+      const v = clamp(dims[i].rate / 100);
       const x = cx + Math.cos(a) * R * v;
       const y = cy + Math.sin(a) * R * v;
       if (i === 0) {
@@ -465,7 +427,7 @@ class RadarCtrl {
     // 顶点
     for (let i = 0; i < n; i++) {
       const a = -Math.PI / 2 + i * 2 * Math.PI / n;
-      const v = clamp(dims[i].score / 100);
+      const v = clamp(dims[i].rate / 100);
       const x = cx + Math.cos(a) * R * v;
       const y = cy + Math.sin(a) * R * v;
       ctx.beginPath();
@@ -475,7 +437,7 @@ class RadarCtrl {
     }
 
     // 标签
-    ctx.font = '12px sans-serif';
+    ctx.font = this.fontPx + 'px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = pal.subText;
@@ -483,7 +445,8 @@ class RadarCtrl {
       const a = -Math.PI / 2 + i * 2 * Math.PI / n;
       const lx = cx + Math.cos(a) * (R + 20);
       const ly = cy + Math.sin(a) * (R + 20);
-      ctx.fillText(dims[i].name, lx, ly);
+      const label = dims[i].name.length > 7 ? dims[i].name.slice(0, 6) + '…' : dims[i].name;
+      ctx.fillText(label, Math.max(44, Math.min(w - 44, lx)), ly, 84);
     }
   }
 }

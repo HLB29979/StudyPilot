@@ -6,17 +6,19 @@
  */
 import { DocumentMenu } from '../../components/DocumentMenu';
 import { schedule } from '../../service/StudyDocuments';
+import { DailyReview, dailyReviews, newDailyTasks } from '../../service/SubjectPlan';
+import { getWeakStats } from '../../service/WeaknessService';
 import { ExamPanel } from './ExamPanel';
 import { getMasteredQuestions, getPracticeItems, getReviewTasks, getPractices, getSubjects, getKps, insertReviewTask,
   deleteReviewTask, updateReviewTaskDue, getPracticeItemsByPractice,
-  setReviewTaskRemoteId, getKpRemoteId, getSubjectRemoteId } from '../../database/AppDatabase';
+  getStore, setReviewTaskRemoteId, getKpRemoteId, getSubjectRemoteId } from '../../database/AppDatabase';
 import { completeReview } from '../../service/ReviewService';
 import { queueRefresh } from '../../service/ReviewSignals';
 import { preparePractice, syncKnowledge, syncPlan, currentLocalId, currentRemoteId } from '../../service/RemoteSync';
 import { ApiClient } from '../../service/ApiClient';
 import { PlanTaskInput, PlanTaskUpdate } from '../../model/Remote';
 import { promptAction } from '@kit.ArkUI';
-import { ReviewTask, PracticeRecord, Subject, KnowledgePoint, PracticeItem } from '../../model/Entities';
+import { ReviewTask, PracticeRecord, Subject, KnowledgePoint, PracticeItem, WeakStat } from '../../model/Entities';
 import { themeOf, ThemeColors } from '../../common/Theme';
 import { pad2 } from '../../common/Utils';
 
@@ -62,6 +64,10 @@ export struct ReviewPage {
   @State planSubjects: Subject[] = [];
   @State planSubject: number = 0;
   @State planKps: KnowledgePoint[] = [];
+  @State automatic: boolean = true;
+  @State planDays: number = 7;
+  @State planStats: WeakStat[] = [];
+  @State planLoading: boolean = false;
   @State planKp: number = 0;
   @State planDateTs: number = 0;
   @State planHour: number = 9;
@@ -882,6 +888,9 @@ export struct ReviewPage {
     if (!matched) {
       this.planSubject = this.planSubjects[0].id;
     }
+    this.automatic = true;
+    this.planDays = 7;
+    this.planStats = await getWeakStats().catch((): WeakStat[] => []);
     await this.loadPlanKps();
     const base = dayTs > 0 ? new Date(dayTs) : new Date(Date.now() + 86400000);
     this.planDateTs = new Date(base.getFullYear(), base.getMonth(), base.getDate()).getTime();
@@ -892,13 +901,81 @@ export struct ReviewPage {
   }
 
   async loadPlanKps(): Promise<void> {
+    const subject = this.planSubject;
+    this.planLoading = true;
+    this.planKps = [];
+    this.planKp = 0;
     try {
-      this.planKps = await getKps(this.planSubject);
-    } catch (e) {
-      console.error('load plan kps failed: ' + JSON.stringify(e));
-      this.planKps = [];
+      const points = await getKps(subject);
+      if (subject !== this.planSubject) return;
+      this.planKps = points;
+      this.planKp = points.length > 0 ? points[0].id : 0;
+    } catch (_) {
+      if (subject === this.planSubject) promptAction.showToast({ message: '读取学科知识点失败，请重试' });
+    } finally {
+      if (subject === this.planSubject) this.planLoading = false;
     }
-    this.planKp = this.planKps.length > 0 ? this.planKps[0].id : 0;
+  }
+
+  firstDue(): number {
+    const d = new Date(this.planDateTs);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate(), this.planHour, this.planMinute).getTime();
+  }
+
+  previewDays(): string[] {
+    const rows: string[] = [];
+    for (const review of dailyReviews(this.planKps, this.planStats, this.firstDue(), this.planDays)) {
+      const day = this.dateText(review.due);
+      const last = rows.length - 1;
+      if (last >= 0 && rows[last].startsWith(day)) {
+        rows[last] += '、' + review.point.name;
+      } else {
+        rows.push(day + '  ' + review.point.name);
+      }
+    }
+    return rows;
+  }
+
+  async saveDaily(due: number): Promise<void> {
+    const subject = this.planSubject;
+    const note = this.planNote.trim();
+    const rows = dailyReviews(this.planKps, this.planStats, due, this.planDays);
+    const course = await getSubjectRemoteId(subject);
+    let added = 0;
+    if (course) {
+      const old = await ApiClient.listPlanTasks(course);
+      const batch = newDailyTasks(course, rows, old, note);
+      if (batch.length) {
+        const result = await ApiClient.createPlanTasks(course, batch, false);
+        added = result.created;
+      }
+      try {
+        await syncPlan(subject);
+      } catch (_) {
+        AlertDialog.show({ message: '服务端已有计划，请稍后同步课程更新日历。' });
+        return;
+      }
+    } else {
+      const existing = await getReviewTasks();
+      const db = getStore();
+      db.beginTransaction();
+      try {
+        for (const row of rows) {
+          if (existing.some((t: ReviewTask) => t.knowledgePointId === row.point.id &&
+            this.dateText(t.dueAt) === this.dateText(row.due))) continue;
+          await insertReviewTask(row.point.id, row.due, 0, note);
+          added++;
+        }
+        db.commit();
+      } catch (err) {
+        db.rollBack();
+        throw new Error((err as Error).message || '本地计划保存失败');
+      }
+    }
+    this.showPlan = false;
+    this.selectedDayTs = due;
+    this.openCalendar();
+    promptAction.showToast({ message: added ? '新增 ' + added + ' 项，已有安排已保留' : '已有相应安排，未重复添加' });
   }
 
   planDateText(): string {
@@ -912,19 +989,21 @@ export struct ReviewPage {
 
   async savePlan(): Promise<void> {
     if (this.saving) return;
-    if (this.planKp === 0) {
-      AlertDialog.show({ message: '请选择知识点' });
+    if (this.planLoading || this.planKps.length === 0) {
+      AlertDialog.show({ message: '请先为该学科导入或同步知识点' });
       return;
     }
-    const d = new Date(this.planDateTs);
-    const due = new Date(d.getFullYear(), d.getMonth(), d.getDate(),
-      this.planHour, this.planMinute, 0, 0).getTime();
+    const due = this.firstDue();
     if (due <= Date.now()) {
       AlertDialog.show({ message: '计划时间需晚于当前时间' });
       return;
     }
     this.saving = true;
     try {
+      if (this.automatic) {
+        await this.saveDaily(due);
+        return;
+      }
       const note: string = this.planNote.trim();
       const newId: number = await insertReviewTask(this.planKp, due, 0, note);
       const course: string = await getSubjectRemoteId(this.planSubject);
@@ -952,7 +1031,7 @@ export struct ReviewPage {
       await this.load();
     } catch (e) {
       console.error('save plan failed: ' + JSON.stringify(e));
-      AlertDialog.show({ message: '保存失败，请重试' });
+      AlertDialog.show({ message: '保存失败，请检查服务端连接与学科同步状态后重试。' });
     } finally {
       this.saving = false;
     }
@@ -979,6 +1058,14 @@ export struct ReviewPage {
 
   hourText(): string {
     return pad2(this.planHour) + ':' + pad2(this.planMinute);
+  }
+
+  @Builder
+  planMode(auto: boolean, title: string) {
+    Button(title).layoutWeight(1).height(34).fontSize(13)
+      .backgroundColor(this.automatic === auto ? this.t().primary : this.t().chipBg)
+      .fontColor(this.automatic === auto ? '#FFFFFF' : this.t().subText)
+      .onClick(() => { this.automatic = auto; })
   }
 
   @Builder
@@ -1029,42 +1116,61 @@ export struct ReviewPage {
           .edgeEffect(EdgeEffect.Spring)
           .scrollBar(BarState.Off)
 
-          Text('知识点')
-            .fontSize(12)
-            .fontColor(this.t().muted)
-            .alignSelf(ItemAlign.Start)
-            .margin({ top: 10 })
-          if (this.planKps.length === 0) {
-            Text('该学科暂无知识点')
-              .fontSize(13)
-              .fontColor(this.t().muted)
-              .margin({ top: 6 })
-              .alignSelf(ItemAlign.Start)
+          Row({ space: 8 }) {
+            this.planMode(true, '按学科智能安排')
+            this.planMode(false, '手动选知识点')
+          }.width('100%').margin({ top: 10 })
+
+          if (this.automatic) {
+            Text('优先复习易错内容，均匀分配到每天。知识点少时轮换巩固，已有同日安排会保留。')
+              .fontSize(12).fontColor(this.t().muted).margin({ top: 8 })
+            Row({ space: 8 }) {
+              ForEach([3, 7, 14], (days: number) => {
+                Button(days + ' 天').height(30).layoutWeight(1).fontSize(13)
+                  .backgroundColor(this.planDays === days ? this.t().selectedBg : this.t().chipBg)
+                  .fontColor(this.planDays === days ? this.t().primary : this.t().subText)
+                  .onClick(() => { this.planDays = days; })
+              })
+            }.width('100%').margin({ top: 8 })
           } else {
-            Scroll() {
-              Row() {
-                ForEach(this.planKps, (kp: KnowledgePoint) => {
-                  Text(kp.name)
-                    .fontSize(13)
-                    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                    .margin({ right: 8 })
-                    .backgroundColor(this.planKp === kp.id ? this.t().primary : this.t().chipBg)
-                    .fontColor(this.planKp === kp.id ? '#FFFFFF' : this.t().subText)
-                    .borderRadius(14)
-                    .onClick(() => {
-                      this.planKp = kp.id;
-                    })
-                }, (kp: KnowledgePoint) => kp.id.toString())
+            Text('知识点')
+              .fontSize(12)
+              .fontColor(this.t().muted)
+              .alignSelf(ItemAlign.Start)
+              .margin({ top: 10 })
+            if (this.planKps.length === 0) {
+              Text('该学科暂无知识点')
+                .fontSize(13)
+                .fontColor(this.t().muted)
+                .margin({ top: 6 })
+                .alignSelf(ItemAlign.Start)
+            } else {
+              Scroll() {
+                Row() {
+                  ForEach(this.planKps, (kp: KnowledgePoint) => {
+                    Text(kp.name)
+                      .fontSize(13)
+                      .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                      .margin({ right: 8 })
+                      .backgroundColor(this.planKp === kp.id ? this.t().primary : this.t().chipBg)
+                      .fontColor(this.planKp === kp.id ? '#FFFFFF' : this.t().subText)
+                      .borderRadius(14)
+                      .onClick(() => {
+                        this.planKp = kp.id;
+                      })
+                  }, (kp: KnowledgePoint) => kp.id.toString())
+                }
+                .padding({ top: 4, bottom: 4 })
               }
-              .padding({ top: 4, bottom: 4 })
+              .scrollable(ScrollDirection.Horizontal)
+              .width('100%')
+              .edgeEffect(EdgeEffect.Spring)
+              .scrollBar(BarState.Off)
             }
-            .scrollable(ScrollDirection.Horizontal)
-            .width('100%')
-            .edgeEffect(EdgeEffect.Spring)
-            .scrollBar(BarState.Off)
+
           }
 
-          Text('计划日期')
+          Text(this.automatic ? '开始日期' : '计划日期')
             .fontSize(12)
             .fontColor(this.t().muted)
             .alignSelf(ItemAlign.Start)
@@ -1097,7 +1203,7 @@ export struct ReviewPage {
           .justifyContent(FlexAlign.Start)
           .margin({ top: 6 })
 
-          Row() {
+          Flex({ wrap: FlexWrap.Wrap }) {
             this.planDateChip(0, '今天')
             this.planDateChip(1, '明天')
             this.planDateChip(3, '3 天后')
@@ -1138,6 +1244,17 @@ export struct ReviewPage {
           }
           .width('100%')
 
+          if (this.automatic) {
+            Text('每日安排预览').fontWeight(FontWeight.Medium).fontSize(14).margin({ top: 12 })
+            if (!this.planKps.length) {
+              Text(this.planLoading ? '正在加载…' : '该学科暂无知识点，请先导入资料或同步课程')
+                .fontSize(13).fontColor(this.t().muted)
+            } else {
+              ForEach(this.previewDays(), (line: string) => {
+                Text(line).width('100%').fontSize(13).fontColor(this.t().subText).margin({ top: 6 })
+              }, (line: string) => line)
+            }
+          }
           Text('备注（可选）')
             .fontSize(12)
             .fontColor(this.t().muted)
@@ -1154,14 +1271,15 @@ export struct ReviewPage {
 
           Row() {
             Button('取消')
-              .width(120)
+              .layoutWeight(1)
               .backgroundColor(this.t().chipBg)
               .fontColor(this.t().subText)
               .onClick(() => {
                 this.showPlan = false;
               })
             Button(this.saving ? '保存中...' : '保存计划')
-              .width(150)
+              .enabled(!this.planLoading && this.planKps.length > 0)
+              .layoutWeight(1)
               .margin({ left: 12 })
               .backgroundColor(this.t().primary)
               .onClick(() => {
@@ -1181,6 +1299,7 @@ export struct ReviewPage {
       .edgeEffect(EdgeEffect.Spring)
       .scrollBar(BarState.Auto)
     }
+    .enabled(!this.saving)
     .width(580)
     .constraintSize({ maxWidth: '92%' })
     .height('86%')
