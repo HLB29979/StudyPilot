@@ -4,8 +4,6 @@
 
 把散落的课件、笔记、PDF 丢进来，自动整理成知识体系，再基于它出题、排复习计划，形成 **资料整理 → 知识建构 → 习题训练 → 复习计划** 的闭环。
 
-> 本项目此前参加过中国高校计算机大赛 C4-AI 鸿蒙赛道初赛，竞赛相关材料已归档到 `docs/archive-competition/`，与课设无关。
-
 > **开源复现说明**：鸿蒙客户端以 `Menquan754/zhizong-harmonyos-learning-tracker`（Apache-2.0）为骨架复现改造，新增导入资料、知识图谱、学习画像与服务端同步。上游来源、修改范围与许可义务见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
 ---
@@ -122,8 +120,7 @@ StudyPilot/
 │   └── 快速启动指南.txt
 ├── docs/
 │   ├── coursework/              # 课设交付文档（进行中）
-│   ├── tech/                    # 架构与数据底座设计
-│   └── archive-competition/     # 竞赛历史材料，与课设无关
+│   └── tech/                    # 架构与数据底座设计
 ├── references/                  # 参考资料：DeepTutor 论文、MOOC 学习路径研究
 └── README.md
 ```
