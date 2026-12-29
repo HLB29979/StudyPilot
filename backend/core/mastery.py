@@ -39,14 +39,14 @@ class AnswerRecord:
 
 @dataclass(frozen=True)
 class MasteryState:
-    level: str
-    label: str
-    rule: str
-    answer_count: int
-    correct_count: int
-    error_count: int
-    consecutive_correct: int
-    last_answered_at: str | None
+    level: str # 机器档位：insufficient / unmastered / fuzzy / mastered
+    label: str # 中文展示：待评估 / 未掌握 / 模糊 / 掌握
+    rule: str  # 给用户看的判断依据，如“最近连续 2 次答对”
+    answer_count: int   # 有效作答总次数
+    correct_count: int  # 累计答对次数
+    error_count: int    # 累计答错次数
+    consecutive_correct: int      # 末尾连续答对的次数
+    last_answered_at: str | None  # 最近一次作答时间；无作答时是 None
 
 
 def compute_mastery(records: Sequence[AnswerRecord]) -> MasteryState:
