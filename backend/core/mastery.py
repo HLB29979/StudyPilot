@@ -55,49 +55,57 @@ def compute_mastery(records: Sequence[AnswerRecord]) -> MasteryState:
     调用方应传入按作答时间升序排列的记录；这里再做一次稳定排序，
     保证离线同步补传的乱序事件也能得到一致结果。
     """
+    # 先按作答时间升序排序，后面的“最近一次”和“连续答对”才有意义
     ordered = sorted(records, key=lambda r: r.answered_at)
+    # 逐条校验结果枚举，防止脏数据让后面的逻辑误判
     for record in ordered:
         if record.result not in ("correct", "incorrect"):
             raise ValueError(f"无效的作答结果: {record.result!r}")
 
-    answer_count = len(ordered)
-    correct_count = sum(1 for r in ordered if r.result == "correct")
-    error_count = answer_count - correct_count
+    answer_count = len(ordered) # 总有效作答数
+    correct_count = sum(1 for r in ordered if r.result == "correct") # 统计答对
+    error_count = answer_count - correct_count # 错误数 = 总数 - 正确数
 
-    consecutive_correct = 0
+    consecutive_correct = 0 # 从最新一次往前倒退，累计末尾连续答对次数
     for record in reversed(ordered):
         if record.result != "correct":
             break
         consecutive_correct += 1
 
-    if answer_count < 2:
+    if answer_count < 2: 
+        # 规则 1：有效作答少于 2 次，样本不足 → 待评估
         level = "insufficient"
         rule = f"再完成 {2 - answer_count} 次该知识点的有效作答，即可自动评估掌握度。"
-    elif consecutive_correct >= 2:
+    elif consecutive_correct >= 2: 
+        # 规则 2：最近连续答对至少 2 次 → 掌握
         level = "mastered"
         rule = "最近连续 2 次答对"
     elif ordered[-1].result == "incorrect" and error_count >= 2:
+        # 规则 3：最近一次仍错，且累计错至少 2 次 → 未掌握
         level = "unmastered"
         rule = "同类题再次答错"
     elif ordered[-1].result == "correct":
+        # 规则 4a：最近答对，但还没达到末尾连续两次答对 → 模糊
         level = "fuzzy"
         rule = "先错后对，尚未连续答对两次"
     else:
+        规则 4b：最近答错，但累计错误数不到 2 → 模糊
         level = "fuzzy"
         rule = "最近一次答错，尚未重复出错"
 
     return MasteryState(
-        level=level,
-        label=LEVEL_LABELS[level],
-        rule=rule,
-        answer_count=answer_count,
-        correct_count=correct_count,
+        level=level,                  # 英文档位
+        label=LEVEL_LABELS[level],    # 中文显示名
+        rule=rule,                    # 本次判断依据
+        answer_count=answer_count,    # 作答次数证据
+        correct_count=correct_count,  
         error_count=error_count,
-        consecutive_correct=consecutive_correct,
+        consecutive_correct=consecutive_correct, # 末尾连续答对的次数
         last_answered_at=ordered[-1].answered_at if ordered else None,
+        # 最近一次作答时间：无作答时是 None，避免 ordered[-1] 越界
     )
 
 
 def is_weak(level: str) -> bool:
     """需要优先安排练习/复习的档位。"""
-    return level in ("unmastered", "fuzzy")
+    return level in ("unmastered", "fuzzy")# 只有“未掌握”和“模糊”算薄弱点
