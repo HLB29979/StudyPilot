@@ -62,17 +62,22 @@ def compute_mastery(records: Sequence[AnswerRecord]) -> MasteryState:
         if record.result not in ("correct", "incorrect"):
             raise ValueError(f"无效的作答结果: {record.result!r}")
 
+    # ① 统计同一个知识点的有效作答。两次作答可以来自不同题目，也可以来自不同练习场次。
     answer_count = len(ordered) # 总有效作答数
     correct_count = sum(1 for r in ordered if r.result == "correct") # 统计答对
     error_count = answer_count - correct_count # 错误数 = 总数 - 正确数
 
+    # ② 从最新一次向前数，遇到第一条错误就停止。这样得到的是当前连续答对次数。
+    # 例如按时间先后“对、对、错”和“错、对、对”都是三题对两题，但后者最近连续答对了两次。
     consecutive_correct = 0 # 从最新一次往前倒退，累计末尾连续答对次数
     for record in reversed(ordered):
         if record.result != "correct":
             break
         consecutive_correct += 1
 
-    if answer_count < 2: 
+    # ③ 先看作答次数是否足够，再看最近的表现。只答错一次时，系统会等待更多证据。
+    # 例如同一知识点依次答“错、错、对、对”，自动等级依次为“待评估、未掌握、模糊、掌握”。
+    if answer_count < 2:
         # 规则 1：有效作答少于 2 次，样本不足 → 待评估
         level = "insufficient"
         rule = f"再完成 {2 - answer_count} 次该知识点的有效作答，即可自动评估掌握度。"
@@ -80,6 +85,7 @@ def compute_mastery(records: Sequence[AnswerRecord]) -> MasteryState:
         # 规则 2：最近连续答对至少 2 次 → 掌握
         level = "mastered"
         rule = "最近连续 2 次答对"
+    # “未掌握”要求最近一次答错，并且累计至少错两次。这两次错误不必连续。
     elif ordered[-1].result == "incorrect" and error_count >= 2:
         # 规则 3：最近一次仍错，且累计错至少 2 次 → 未掌握
         level = "unmastered"
@@ -89,10 +95,11 @@ def compute_mastery(records: Sequence[AnswerRecord]) -> MasteryState:
         level = "fuzzy"
         rule = "先错后对，尚未连续答对两次"
     else:
-        规则 4b：最近答错，但累计错误数不到 2 → 模糊
+        # 规则 4b：最近答错，但累计错误数不到 2 → 模糊
         level = "fuzzy"
         rule = "最近一次答错，尚未重复出错"
 
+    # ④ 把等级和判断依据一起返回。客户端可以展示规则、作答次数和错误次数，方便用户核对。
     return MasteryState(
         level=level,                  # 英文档位
         label=LEVEL_LABELS[level],    # 中文显示名

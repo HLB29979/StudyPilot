@@ -37,6 +37,8 @@ export struct ProfilePage {
   @State loaded: boolean = false;
   @State snapshotTime: string = '';
 
+  // 画像分三部分展示。summary 是全课概况，points 是逐个知识点的判断依据，
+  // weak_points 只列出“未掌握”和“模糊”的知识点。更新这些 @State 后，界面会随之刷新。
   applyProfile(profile: ProfileResponse): void {
     this.summary = profile.summary;
     this.points = profile.points;
@@ -48,6 +50,8 @@ export struct ProfilePage {
   @StorageLink('pendingPapers') pendingPapers: number = 0;
 
   async setLevel(kp: string, level: string): Promise<void> {
+    // 用户可以修正某个知识点的掌握度。传入空字符串表示撤销修正，原始作答记录仍然保留。
+    // 修改后重新读取整份画像，让顶部统计、薄弱点清单和单项状态保持一致。
     if (this.changing || this.generating) return;
     this.changing = true;
     try {
@@ -63,6 +67,7 @@ export struct ProfilePage {
   }
 
   recentText(point: MasteryPoint): string {
+    // 页面按从新到旧的顺序展示最近的作答，方便用户核对系统给出这个等级的原因。
     if (!point.recent || !point.recent.length) return '尚无作答，可先设置掌握度';
     const labels: string[] = [];
     for (const item of point.recent) labels.push(item.result === 'correct' ? '对' : '错');
@@ -73,6 +78,7 @@ export struct ProfilePage {
     return themeOf(this.darkMode);
   }
 
+  // 首次进入页面和切换课程都会触发 load，确保展示的是当前课程的画像。
   aboutToAppear(): void {
     this.load();
   }
@@ -83,6 +89,7 @@ export struct ProfilePage {
   }
 
   async load(): Promise<void> {
+    // ① 确认当前课程。没有服务端课程 ID 时，清空上一门课的画像，避免混淆。
     if (this.remoteCourseId.length === 0) {
       this.points = [];
       this.weakPoints = [];
@@ -93,15 +100,25 @@ export struct ProfilePage {
     this.loading = true;
     this.errorText = '';
     this.snapshotTime = '';
+    // ② 记下发起请求时的课程 ID。缓存也按课程分开存放，例如数学和英语各有一份。
     const course = this.remoteCourseId;
     const key = 'profile:' + course;
     try {
+      // ③ 先尝试补传之前断网时保存的作答，再向服务端请求画像。
+      // 若仍有作答没传成功，页面会提示画像可能不完整，用户可以点击重试。
       await retryAnswers();
       const profile = await ApiClient.getProfile(course);
+
+      // ④ 处理切课时的网络延迟。比如用户已经从数学切到英语，迟到的数学结果就不能覆盖英语页面。
       if (this.remoteCourseId !== course) return;
+
+      // ⑤ 服务端根据每个知识点的作答记录判定掌握度，客户端负责展示结果并保存一份本地副本。
+      // 即使缓存写入失败，本次已经获取的画像仍然可以正常显示。
       this.applyProfile(profile);
       await setMeta(key, JSON.stringify(profile)).catch(() => console.warn('Profile cache unavailable'));
     } catch (err) {
+      // ⑥ 联网读取失败时，尝试显示这门课上次保存的画像，并注明生成时间。
+      // 如果从未成功缓存过，就提示用户联网重试。
       try {
         const raw = await getMeta(key);
         if (course !== this.remoteCourseId) return;
@@ -119,6 +136,8 @@ export struct ProfilePage {
   }
 
   async generate(): Promise<void> {
+    // 画像还用来指导下一次练习。客户端请求 10 道题，服务端按掌握度分配题量，优先照顾薄弱点。
+    // 题目经过校验后可能少于 10 道，因此提示实际保存的数量，再跳转到练习页（索引 4）。
     if (this.generating || this.changing || this.localCourseId === 0) {
       return;
     }
